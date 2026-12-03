@@ -1,5 +1,5 @@
-// Flawless Project - strumenti: riassunto, dati chiave, bozze, confronto tra versioni, modelli.
-// Usa $, esc, api, postJson, flusso, markdown, scaricaDocx... da comune.js.
+// Veritas AI - pagina Strumenti: riassunto, dati chiave, bozze, confronto tra versioni, modelli.
+// Dipende dalle utility di comune.js ($, esc, api, postJson, flusso, markdown, scaricaDocx...).
 $('#logo').innerHTML = ICONE.logo;
 const parametri = new URLSearchParams(location.search);
 const stato = { fascicolo: null, documenti: [], modelli: [], righeDati: [], analisi: '' };
@@ -22,7 +22,7 @@ async function caricaDocumenti() {
     s.innerHTML = opzioni;
     if (stato.documenti.some((d) => String(d.id) === prima)) s.value = prima;
   });
-  // confronto: di default A = caricato prima, B = caricato dopo (l'elenco arriva dal più recente)
+  // confronto: per impostazione predefinita A = documento meno recente, B = più recente (elenco in ordine decrescente)
   if (stato.documenti.length > 1 && $('#c-a').value === $('#c-b').value) {
     $('#c-a').value = stato.documenti[1].id;
     $('#c-b').value = stato.documenti[0].id;
@@ -110,7 +110,7 @@ $('#e-avvia').addEventListener('click', async () => {
 });
 
 $('#e-csv').addEventListener('click', () => {
-  // punto e virgola e BOM: Excel in italiano apre il file con le colonne giuste
+  // separatore ';' e BOM UTF-8: garantiscono la corretta apertura in Excel con impostazioni italiane
   const cella = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const righe = [COLONNE.map(([, t]) => cella(t)).join(';'), ...stato.righeDati.map((r) => COLONNE.map(([k]) => cella(r[k])).join(';'))];
   scaricaBlob(new Blob(['﻿' + righe.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Dati ${nomeDocumento(Number($('#e-doc').value))}.csv`);
@@ -128,7 +128,7 @@ async function caricaModelli(scelto) {
   $('#m-scelta').value = scelto ?? (stato.modelli[0]?.id || '');
   mostraModello();
 }
-// --- bozza da modello: un modulo con un campo per ogni segnaposto {{...}} del modello ---
+// --- bozza da modello: modulo generato dinamicamente, un campo per ogni segnaposto {{...}} ---
 const modelloScelto = () => stato.modelli.find((x) => String(x.id) === $('#b-modello').value);
 stato.valori = {};
 stato.campi = [];
@@ -145,7 +145,7 @@ async function cambiaModello() {
   if (!conModello) return;
   const r = await api(`/templates/${m.id}/campi`);
   stato.campi = r.campi;
-  // i valori già inseriti restano se il nuovo modello ha campi con lo stesso nome
+  // i valori già inseriti sono preservati per i campi omonimi del nuovo modello
   r.campi.forEach((c) => { if (!stato.valori[c.nome] && c.predefinito) stato.valori[c.nome] = c.predefinito; });
   disegnaCampi();
   aggiornaAnteprimaModulo();
@@ -239,7 +239,7 @@ $('#b-avvia').addEventListener('click', async () => {
   const pulsanti = [$('#b-avvia'), $('#b-copia'), $('#b-scarica')];
   const uscita = $('#b-uscita');
   occupato(pulsanti, true);
-  // mentre il modello scrive si vede il testo; a bozza finita, l'anteprima impaginata
+  // durante la generazione è mostrato il testo grezzo; al termine, l'anteprima impaginata
   $('#b-viste').hidden = $('#b-legenda').hidden = $('#b-anteprima').hidden = true;
   uscita.hidden = false;
   uscita.value = '';
@@ -347,7 +347,7 @@ function mostraModello() {
 }
 $('#m-scelta').addEventListener('change', mostraModello);
 
-// i campi del modulo sono i segnaposto {{nome}} del testo: si mostrano mentre si scrive il modello
+// anteprima in tempo reale dei campi (segnaposto {{nome}}) durante la scrittura del modello
 function mostraCampiModello() {
   const nomi = [...new Set([...$('#m-testo').value.matchAll(/\{\{\s*([\w ]+?)\s*\}\}/g)].map((x) => x[1].trim()))];
   $('#m-campi').innerHTML = nomi.length

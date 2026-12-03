@@ -1,10 +1,14 @@
-"""Glossario giuridico: termini con cui si chiede una norma che il testo dell'articolo non usa alla lettera.
+"""Glossario giuridico per il recupero degli articoli.
 
-Le voci sono state scritte senza la revisione di un legale: vanno rilette. Ordine: dalla più specifica alla più generale.
-Una voce vale quando la domanda non indica già un articolo o un atto."""
+Associa le espressioni d'uso comune con cui si formula una domanda agli articoli pertinenti, colmando i casi in
+cui il testo normativo non utilizza gli stessi termini. Le voci sono ordinate dalla più specifica alla più
+generale e si applicano solo quando la domanda non indica già un articolo o un atto.
+
+Nota: le voci non sono state ancora validate da un legale e richiedono una revisione professionale.
+"""
 import re
 
-# (espressione nella domanda, articoli da leggere per primi)
+# Struttura: (espressione regolare sulla domanda, articoli da proporre per primi)
 VOCI = [
     # Procedura civile
     (r"decreto ingiuntivo.*(?:provvisori|esecutiv)|(?:provvisori|esecutiv).*decreto ingiuntivo", [("c.p.c.", "642"), ("c.p.c.", "648")]),
@@ -20,7 +24,7 @@ VOCI = [
     (r"(?:termin|entro).*appello.*penal|appello penal", [("c.p.p.", "585"), ("c.p.p.", "593")]),
     (r"ricorso per cassazione.*penal|penal.*ricorso per cassazione", [("c.p.p.", "606"), ("c.p.p.", "585")]),
     (r"custodia cautelare.*(?:dura|durata|quanto)|(?:durata|quanto).*custodia cautelare", [("c.p.p.", "303")]),
-    (r"custodia cautelare", [("c.p.p.", "280"), ("c.p.p.", "275")]),   # il 280 dà le soglie di pena: il modello le perdeva dietro al 275
+    (r"custodia cautelare", [("c.p.p.", "280"), ("c.p.p.", "275")]),   # il 280 fissa le soglie di pena: anteposto al 275 perché il modello tendeva a trascurarlo
     (r"(?:criteri|scelta).*misur\w* cautelar|misur\w* cautelar.*(?:criteri|scelta)", [("c.p.p.", "275")]),
     (r"esigenze cautelari", [("c.p.p.", "274")]),
     (r"sequestro preventivo", [("c.p.p.", "321")]),
@@ -63,5 +67,5 @@ _VOCI = [(re.compile(espressione, re.IGNORECASE | re.DOTALL), articoli) for espr
 
 
 def articoli(domanda):
-    """Gli articoli della prima voce che corrisponde alla domanda: [(sigla, numero)]."""
+    """Restituisce gli articoli della prima voce corrispondente alla domanda, come ``[(sigla, numero)]``."""
     return next((voce for espressione, voce in _VOCI if espressione.search(domanda)), [])

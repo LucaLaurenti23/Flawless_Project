@@ -1,9 +1,13 @@
-"""Raccolta generale: tutti gli atti NON abrogati di Normattiva, nel testo vigente, a integrazione del catalogo.
+"""Raccolta generale della normativa vigente da Normattiva, a integrazione del catalogo curato.
 
-Il servizio Open Data di Normattiva (dati.normattiva.it) elenca gli atti per anno e per classe; il testo di ciascuno
-si scarica in Akoma Ntoso, un atto alla volta, con una pausa: il lavoro dura giorni, ma si può interrompere e riprendere.
-I testi "originali" delle collezioni pronte NON si usano: non contengono le modifiche successive, quindi darebbero per
-vigente un testo superato. Se il sito rifiuta le richieste il programma si ferma: quei limiti non vanno aggirati.
+Acquisisce tutti gli atti NON abrogati nel testo vigente. Il servizio Open Data di Normattiva
+(dati.normattiva.it) elenca gli atti per anno e per classe; il testo di ciascuno è scaricato in formato
+Akoma Ntoso, un atto alla volta e con una pausa tra le richieste. Il processo richiede giorni, ma è
+interrompibile e riprende dal punto raggiunto.
+
+Le collezioni "originali" già pronte NON vengono utilizzate: non includono le modifiche successive e
+presenterebbero come vigente un testo superato. Se il sito rifiuta le richieste, la raccolta si arresta:
+i limiti imposti dal servizio vengono rispettati e mai aggirati.
 
 Uso:  python -m backend.raccolta elenca    costruisce la coda degli atti
       python -m backend.raccolta scarica   scarica fino alla fine (si riprende da dove si era arrivati)
@@ -22,7 +26,7 @@ from .normativa import AKN, AREA_RACCOLTA, USER_AGENT, dividi, leggi_akn, _righe
 
 log = logging.getLogger("law_prog")
 API = "https://api.normattiva.it/t/normattiva.api/bff-opendata/v1/api/v1"
-PAUSA = 1.5            # secondi tra due richieste, per non sovraccaricare il sito istituzionale
+PAUSA = 1.5            # intervallo in secondi tra due richieste, per non sovraccaricare il servizio istituzionale
 PER_PAGINA = 100
 RIFIUTI = {403, 409, 429}
 ANNO_MINIMO = 1861
@@ -44,14 +48,14 @@ class SitoRifiuta(Exception):
 
 
 def _priorita(classe, denominazione):
-    """Prima gli atti ancora modificati dal legislatore e le fonti primarie; in coda i piccoli atti storici."""
+    """Calcola la priorità di download: prima fonti primarie e atti modificati di recente, in coda gli atti storici minori."""
     if classe == "2":
         return 0
     return 1 if denominazione in FONTI_PRIMARIE else 2
 
 
 def _chiedi(client, metodo, url, **kw):
-    """Una richiesta al sito. Se il sito rifiuta (403, 409, 429) solleva SitoRifiuta, che ferma la raccolta."""
+    """Esegue una richiesta al servizio; in caso di rifiuto (403, 409, 429) solleva ``SitoRifiuta``, che arresta la raccolta."""
     r = client.request(metodo, url, **kw)
     if r.status_code in RIFIUTI:
         raise SitoRifiuta(f"{r.status_code} {r.text[:200]}")
@@ -60,7 +64,7 @@ def _chiedi(client, metodo, url, **kw):
 
 
 def elenca(stampa=print):
-    """Riempie la coda, anno per anno. Si può ripetere: gli atti già presenti restano come sono."""
+    """Popola la coda degli atti, anno per anno. L'operazione è idempotente: gli atti già presenti restano invariati."""
     with httpx.Client(timeout=120, headers={"User-Agent": USER_AGENT}) as client:
         for classe in ("2", "1"):
             for anno in range(date.today().year, ANNO_MINIMO - 1, -1):
@@ -87,7 +91,7 @@ def elenca(stampa=print):
 
 
 def _sigla(voce):
-    """La sigla di un atto: tipo e numero oppure, se manca il numero, la data e il codice."""
+    """Restituisce la sigla dell'atto: tipo e numero oppure, in assenza del numero, data e codice."""
     tipo = SIGLE.get(voce["denominazione"], (voce["denominazione"] or "Atto").capitalize())
     numero = str(voce["numero"] or "").strip()
     if numero and numero != "0":
@@ -96,7 +100,7 @@ def _sigla(voce):
 
 
 def _urn(voce):
-    """L'identificatore dell'atto su Normattiva."""
+    """Restituisce l'identificatore dell'atto su Normattiva."""
     tipo = URN.get(voce["denominazione"])
     numero = str(voce["numero"] or "").strip()
     if tipo and numero.isdigit() and voce["giorno"] and voce["mese"]:
@@ -105,13 +109,13 @@ def _urn(voce):
 
 
 def _titolo(voce):
-    """Il titolo dell'atto senza parentesi e codice finale; se manca, la sigla."""
+    """Restituisce il titolo dell'atto privo di parentesi e codice finale; in mancanza, la sigla."""
     t = re.sub(r"\s+", " ", (voce["titolo"] or "").strip().strip("[]")).strip()
     return re.sub(r"\s*\(\w{8,}\)\s*$", "", t) or _sigla(voce)
 
 
 def _unita(contenuto):
-    """Articoli dell'atto; un atto senza articoli (molti decreti brevi) diventa un unico testo."""
+    """Estrae gli articoli dell'atto; un atto privo di articolazione (frequente nei decreti brevi) diventa un unico testo."""
     unita = leggi_akn(contenuto)
     if unita:
         return unita
@@ -121,7 +125,7 @@ def _unita(contenuto):
 
 
 def _salva(conn, voce, sigla, unita):
-    """Inserisce un atto nell'archivio e nella ricerca testuale; restituisce il numero di parti salvate."""
+    """Inserisce un atto nell'archivio e nell'indice testuale; restituisce il numero di parti salvate."""
     atto_id = conn.execute("INSERT INTO norme_atti (sigla, titolo, area, fonte, urn, vigente_al) VALUES (?, ?, ?, ?, ?, ?)",
                            (sigla, _titolo(voce), AREA_RACCOLTA, "Normattiva", _urn(voce), date.today().isoformat())).lastrowid
     righe = [(atto_id, sezione, numero, rubrica, i, parte)
@@ -132,12 +136,12 @@ def _salva(conn, voce, sigla, unita):
 
 
 def _nel_catalogo(conn, voce):
-    """Gli atti principali ci sono già, con il loro nome ("TUB") e l'indice semantico."""
+    """Indica se l'atto è già presente nel catalogo curato, con denominazione propria ("TUB") e indice semantico."""
     return conn.execute("SELECT 1 FROM norme_atti WHERE urn = ?", (_urn(voce),)).fetchone() is not None
 
 
 def scarica(stampa=print, massimo=None):
-    """Scarica gli atti in coda, uno alla volta e con una pausa. Si può interrompere e riprendere."""
+    """Scarica gli atti in coda, uno alla volta e con pausa tra le richieste; il processo è interrompibile e riprendibile."""
     fatti, inizio = 0, time.time()
     with httpx.Client(timeout=300, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         while massimo is None or fatti < massimo:
@@ -154,7 +158,7 @@ def scarica(stampa=print, massimo=None):
                 continue
             esito, errore = "fatto", ""
             try:
-                # il file si ottiene solo dopo aver aperto la pagina dell'atto, che ne dà anche il collegamento
+                # il file è disponibile solo dopo l'apertura della pagina dell'atto, che ne fornisce il collegamento
                 pagina = _chiedi(client, "GET", "https://www.normattiva.it/atto/caricaDettaglioAtto", params={
                     "atto.dataPubblicazioneGazzetta": voce["data_gu"], "atto.codiceRedazionale": voce["codice"],
                     "atto.articolo.numero": 0, "atto.articolo.sottoArticolo": 1, "atto.articolo.sottoArticolo1": 0,
@@ -187,7 +191,7 @@ def scarica(stampa=print, massimo=None):
 
 
 def stato():
-    """Quanti atti ci sono in coda, per priorità e stato."""
+    """Riepiloga gli atti in coda, raggruppati per priorità e stato."""
     with db.session() as conn:
         return [dict(r) for r in conn.execute("SELECT priorita, stato, COUNT(*) AS n FROM raccolta_coda GROUP BY priorita, stato ORDER BY 1, 2")]
 

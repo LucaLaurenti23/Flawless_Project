@@ -1,8 +1,9 @@
-"""Accesso a Ollama: generazione di testo (qwen) ed embedding (bge-m3).
+"""Client per Ollama: generazione di testo (qwen) ed embedding (bge-m3).
 
-Ollama esegue una richiesta alla volta: le richieste dell'avvocato (domande, riassunti, bozze) hanno
-la precedenza su quelle in background (estrazione dei dati): quando ne arriva una, la richiesta in background
-viene interrotta e ripetuta appena l'avvocato ha finito."""
+Ollama serve una richiesta alla volta. Il modulo implementa uno schema di priorità: le richieste interattive
+dell'utente (domande, riassunti, bozze) prevalgono su quelle in background (estrazione dei dati, indicizzazione).
+All'arrivo di una richiesta interattiva, l'elaborazione in background viene interrotta e ripresa al termine.
+"""
 import http.client
 import json
 import logging
@@ -23,12 +24,12 @@ EMBED_BATCH = 16
 
 _local = threading.local()
 _turno = threading.Condition()
-_interattive = 0   # richieste dell'avvocato in corso
+_interattive = 0   # contatore delle richieste interattive in corso
 
 
 @contextmanager
 def background():
-    """Le chiamate fatte qui dentro (nello stesso thread) cedono il passo alle richieste dell'avvocato."""
+    """Context manager: le chiamate eseguite al suo interno (nello stesso thread) hanno priorità bassa."""
     _local.background = True
     try:
         yield
@@ -37,13 +38,13 @@ def background():
 
 
 def interattiva():
-    """Per tutta la durata di una richiesta dell'avvocato il lavoro in background resta fermo."""
+    """Context manager: sospende l'elaborazione in background per tutta la durata di una richiesta interattiva."""
     return _precedenza()
 
 
 @contextmanager
 def _precedenza():
-    """Dà la precedenza alle domande: il lavoro in background parte solo quando non ce ne sono in corso."""
+    """Attende, per le chiamate a priorità bassa, che non vi siano richieste interattive in corso."""
     global _interattive
     if getattr(_local, "background", False):
         with _turno:
@@ -61,15 +62,15 @@ def _precedenza():
 
 
 def _options(max_tokens):
-    """Le opzioni di generazione per Ollama, uguali in tutte le richieste per non far ricaricare il modello."""
+    """Restituisce le opzioni di generazione, identiche per tutte le richieste per evitare il ricaricamento del modello."""
     return {"num_ctx": config.NUM_CTX, "num_thread": config.NUM_THREAD, "temperature": config.TEMPERATURE,
             "num_predict": max_tokens}
 
 
 def chat_stream(messages, max_tokens=None):
-    """Restituisce il testo della risposta un pezzo alla volta."""
+    """Restituisce il testo della risposta in streaming, un frammento alla volta."""
     with _precedenza():
-        # think=False: il ragionamento esplicito di qwen3.5 raddoppierebbe i tempi sulla CPU.
+        # think=False: il ragionamento esplicito di qwen3.5 raddoppierebbe la latenza su CPU.
         for part in _client.chat(
             model=config.CHAT_MODEL, messages=messages, stream=True, think=False,
             keep_alive=config.KEEP_ALIVE, options=_options(max_tokens or config.MAX_ANSWER_TOKENS),
@@ -79,12 +80,15 @@ def chat_stream(messages, max_tokens=None):
 
 
 class _Ceduto(Exception):
-    """È arrivata una richiesta dell'avvocato: quella in background si ferma."""
+    """Eccezione sollevata quando una richiesta interattiva interrompe un'elaborazione in background."""
 
 
 def _chat_interrompibile(payload):
-    """Chiamata a Ollama che si interrompe appena arriva una richiesta dell'avvocato. Chiudere la connessione
-    fa smettere Ollama; il controllo vale anche mentre legge il prompt, quando ancora non arriva nessun dato."""
+    """Esegue una chiamata a Ollama interrompibile dall'arrivo di una richiesta interattiva.
+
+    La chiusura della connessione arresta la generazione lato Ollama; il controllo è attivo anche durante
+    l'elaborazione del prompt, fase in cui non viene ancora ricevuto alcun dato.
+    """
     url = urlsplit(config.OLLAMA_HOST)
     classe = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = classe(url.hostname, url.port or (443 if url.scheme == "https" else 11434), timeout=900)
@@ -111,7 +115,7 @@ def _chat_interrompibile(payload):
 
 
 def _complete_in_background(messages, format, max_tokens):
-    """Genera un testo in background; se arriva una domanda dell'avvocato si interrompe, aspetta e ricomincia."""
+    """Genera un testo a priorità bassa; se interrotta da una richiesta interattiva, attende e riprova."""
     payload = {"model": config.CHAT_MODEL, "messages": messages, "stream": True, "think": False,
                "keep_alive": config.KEEP_ALIVE, "options": _options(max_tokens)}
     if format:
@@ -126,7 +130,7 @@ def _complete_in_background(messages, format, max_tokens):
 
 
 def complete(messages, format=None, max_tokens=None):
-    """Risposta completa in una volta; `format` accetta uno schema JSON per output strutturato."""
+    """Restituisce la risposta completa; ``format`` accetta uno schema JSON per ottenere un output strutturato."""
     if getattr(_local, "background", False):
         return _complete_in_background(messages, format, max_tokens or config.MAX_LONG_TOKENS)
     with _precedenza():
@@ -138,11 +142,11 @@ def complete(messages, format=None, max_tokens=None):
 
 
 def embed(texts):
-    """Embedding normalizzati (norma 1), così la similarità coseno è un semplice prodotto scalare."""
+    """Calcola embedding normalizzati (norma unitaria): la similarità coseno si riduce a un prodotto scalare."""
     vectors = []
     for start in range(0, len(texts), EMBED_BATCH):
         batch = texts[start:start + EMBED_BATCH]
-        # anche gli embedding in background (indicizzazione della normativa) cedono il passo all'avvocato
+        # anche gli embedding in background (indicizzazione della normativa) rispettano la priorità interattiva
         with _precedenza():
             response = _client.embed(model=config.EMBED_MODEL, input=batch, keep_alive=config.KEEP_ALIVE)
         vectors.extend(response.embeddings)
@@ -152,8 +156,10 @@ def embed(texts):
 
 
 def warm_up():
-    """Carica in memoria i due modelli all'avvio, con le stesse opzioni delle richieste vere:
-    così la prima domanda non paga il caricamento."""
+    """Precarica in memoria i due modelli all'avvio, con le stesse opzioni delle richieste effettive.
+
+    In questo modo la prima richiesta dell'utente non subisce la latenza di caricamento.
+    """
     try:
         embed(["avvio"])
         complete([{"role": "user", "content": "Rispondi solo: pronto"}], max_tokens=1)
@@ -162,7 +168,7 @@ def warm_up():
 
 
 def _with_tag(name):
-    """Il nome del modello con l'etichetta, come lo elenca Ollama: senza etichetta vale ":latest"."""
+    """Restituisce il nome completo del modello come elencato da Ollama (``:latest`` se manca l'etichetta)."""
     return name if ":" in name else f"{name}:latest"
 
 
@@ -170,13 +176,13 @@ EMBEDDING_HINTS = ("embed", "bge", "nomic", "minilm", "e5-")
 
 
 def chat_models(installed):
-    """Modelli installati utilizzabili per il testo: si escludono quelli di embedding."""
+    """Elenca i modelli installati utilizzabili per la generazione di testo, esclusi quelli di embedding."""
     embed_model = _with_tag(config.EMBED_MODEL)
     return sorted(m for m in installed if m != embed_model and not any(h in m.lower() for h in EMBEDDING_HINTS))
 
 
 def status():
-    """Stato di Ollama e dei modelli configurati, oppure l'errore se Ollama non risponde."""
+    """Restituisce lo stato di Ollama e dei modelli configurati, oppure l'errore se il servizio non risponde."""
     try:
         installed = {m.model for m in _client.list().models}
     except Exception as exc:

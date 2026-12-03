@@ -1,8 +1,9 @@
-// Flawless Project - pagina principale: storico, fascicoli, documenti e tempi (sinistra), chat (centro),
-// elementi del fascicolo (destra). Usa $, esc, api, flusso, markdown... da comune.js.
+// Veritas AI - pagina principale.
+// Layout a tre colonne: storico, fascicoli, documenti e tempi di risposta (sinistra), chat (centro),
+// elementi del fascicolo (destra). Dipende dalle utility di comune.js ($, esc, api, flusso, markdown...).
 const media = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const NOMI_TIPO = { parti: 'Parti', date: 'Date', scadenze: 'Scadenze', importi: 'Importi' };
-const ESTENSIONI_OK = ['.pdf', '.docx', '.txt', '.md'];   // come SUPPORTED in backend/documents.py
+const ESTENSIONI_OK = ['.pdf', '.docx', '.txt', '.md'];   // da mantenere allineato a SUPPORTED in backend/documents.py
 const estensioneOk = (nome) => ESTENSIONI_OK.some((e) => nome.toLowerCase().endsWith(e));
 
 const stato = {
@@ -52,49 +53,23 @@ function disegnaStato() {
   const f = fascicoloCorrente();
   const selFascicolo = $('#fascicolo');
   selFascicolo.innerHTML = stato.fascicoli.map((x) => `<option value="${x.id}" ${x.id === stato.fascicolo ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
-  const sel = $('#modello');
-  const modelli = Array.from(new Set([s.chat_model, ...(s.models || [])]));
-  if (sel.dataset.elenco !== modelli.join('|')) {
-    sel.innerHTML = modelli.map((m) => `<option ${m === s.chat_model ? 'selected' : ''}>${esc(m)}</option>`).join('');
-    sel.dataset.elenco = modelli.join('|');
-  }
-  const pill = (id, classe, testo) => { $(id).innerHTML = `<i class="punto ${classe}"></i>${esc(testo)}`; };
   $('#stato-fascicolo span').textContent = f ? f.name + (f.client ? ` · ${f.client}` : '') : '—';
-  pill('#stato-ollama', s.ollama ? 'ok' : 'ko', s.ollama ? 'Ollama attivo' : 'Ollama spento');
-  const embeddingOk = s.ollama && !(s.missing_models || []).some((m) => m.startsWith(s.embed_model));
-  pill('#stato-embedding', embeddingOk ? 'ok' : 'attesa', embeddingOk ? `Ricerca semantica · ${s.embed_model}` : 'Modello di ricerca mancante');
-  $('#stato-documenti span').textContent = f ? `${f.documents} documenti · ${f.chunks} frammenti` : '—';
-  const n = s.normativa || {};
-  const pct = n.parti ? Math.floor(n.indicizzate / n.parti * 100) : 0;
-  pill('#stato-normativa', n.aggiornamento ? 'attesa' : !n.atti ? 'ko' : pct >= 100 ? 'ok' : 'attesa',
-    n.aggiornamento ? 'Normativa: aggiornamento…' : !n.atti ? 'Normativa assente'
-    : `Normativa · ${n.atti} atti${n.raccolta ? ` + ${n.raccolta.toLocaleString('it-IT')} in raccolta` : ''} · significato ${pct}%`);
-  $('#stato-normativa').title = 'Testi ufficiali da Normattiva ed EUR-Lex. La percentuale indica quanta parte è già cercabile '
-    + 'anche per significato (calcolo in background); la ricerca per parole e per numero di articolo funziona già su tutto.';
-  const ok = stato.tempi.map((t) => t.tempi);
-  $('#stato-media span').textContent = `media ${sec(media(ok.map((t) => t.totale_ms)))} · prima parola ${sec(media(ok.map((t) => t.prima_parola_ms).filter((x) => x != null)))}`;
+  $('#stato-documenti span').textContent = f ? `${f.documents} document${f.documents === 1 ? 'o' : 'i'}` : '—';
   const manca = (s.missing_models || []).length;
   $('#punto-chat').className = 'punto ' + (!s.ollama ? 'ko' : manca ? 'attesa' : 'ok');
-  $('#sotto-chat').textContent = !s.ollama ? 'Ollama non raggiungibile: avvialo e ricarica la pagina'
-    : manca ? `Modelli mancanti: ${s.missing_models.join(', ')} (ollama pull)`
-    : stato.modalita === 'rag' ? `${s.chat_model} · sui documenti · ${stato.approfondita ? `${s.top_k_deep} brani (approfondita)` : `${s.top_k} brani`} per domanda`
-    : stato.modalita === 'norm' ? `${s.chat_model} · sui testi di legge · ${stato.approfondita ? `${s.top_k_deep} articoli (approfondita)` : `${s.top_k} articoli`} per domanda`
-    : `${s.chat_model} · sui testi di legge, con ipotesi · ${s.top_k} articoli per domanda`;
+  // Messaggi orientati all'utente finale: nessun dettaglio tecnico (motore, modelli, brani), errori in linguaggio semplice.
+  const approfondita = stato.approfondita && stato.modalita !== 'chat' ? ' · ricerca approfondita' : '';
+  $('#sotto-chat').textContent = !s.ollama ? 'Assistente non disponibile: riavvia Veritas AI e ricarica la pagina'
+    : manca ? 'Installazione incompleta: mancano dei componenti dell\'assistente'
+    : stato.modalita === 'rag' ? `Risponde con i documenti del fascicolo, citando le fonti${approfondita}`
+    : stato.modalita === 'norm' ? `Risponde con i testi di legge vigenti, citando gli articoli${approfondita}`
+    : 'Ragiona sui testi di legge e può formulare ipotesi';
 }
 
 $('#approfondita').addEventListener('click', () => {
   stato.approfondita = !stato.approfondita;
   $('#approfondita').classList.toggle('attiva', stato.approfondita);
   disegnaStato();
-});
-
-$('#modello').addEventListener('change', async (e) => {
-  try {
-    await postJson('/model', { model: e.target.value });
-    stato.server.chat_model = e.target.value;
-    disegnaStato();
-    sistema(`Modello cambiato in ${e.target.value}: la prima risposta sarà più lenta (caricamento in memoria).`);
-  } catch (err) { sistema('Errore: ' + err.message); }
 });
 
 $('#fascicolo').addEventListener('change', (e) => cambiaFascicolo(Number(e.target.value)));
@@ -111,7 +86,7 @@ $('#cerca-documenti').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.value.trim()) apri(`scheda.html?q=${encodeURIComponent(e.target.value.trim())}`);
 });
 
-// mentre il modello scrive si apre una nuova scheda: lasciare la pagina interromperebbe la risposta
+// durante la generazione la navigazione apre una nuova scheda: abbandonare la pagina interromperebbe lo streaming
 const apri = (url) => (stato.occupato ? window.open(url, '_blank') : (location.href = url));
 document.querySelectorAll('.accessi a').forEach((a) => a.addEventListener('click', (e) => {
   if (stato.occupato) { e.preventDefault(); window.open(a.getAttribute('href'), '_blank'); }
@@ -189,15 +164,14 @@ function disegnaLeggi(lista, filtro) {
   const dataBreve = (iso) => (iso ? iso.split('-').reverse().join('/') : '—');
   lista.innerHTML = (n.atti.length ? `<div class="sequenza"><h3>Fonti ufficiali</h3>
       Testi vigenti da <b>Normattiva</b> (Poligrafico dello Stato) ed <b>EUR-Lex</b> (Unione europea), riutilizzabili con licenza CC BY 4.0.
-      La ricerca per numero di articolo e per parole funziona subito; quella per significato si completa in background.</div>` : '')
+</div>` : '')
     + voci.map((a) => {
-      const pct = a.parti ? Math.floor(a.indicizzate / a.parti * 100) : 0;
       return `<article class="voce" data-id="${a.id}">
         <div class="testa"><span>${esc(a.area)}</span><span>${esc(a.fonte)}</span></div>
         <div class="domanda">${esc(a.sigla)}</div>
         <div class="anteprima">${esc(a.titolo)}</div>
         <div class="piede"><span class="fila"><span class="etichetta bordeaux" title="vigente alla data dello scaricamento">al ${esc(dataBreve(a.vigente_al))}</span>
-          <span class="etichetta" title="articoli · ricerca per significato">${a.articoli} art. · ${pct}%</span></span>
+          <span class="etichetta">${a.articoli} articoli</span></span>
           <span class="fila"><a class="btn-piccolo grigio" href="${esc(a.url)}" target="_blank" rel="noopener" title="Testo ufficiale">${ICONE.apri}Fonte</a>
           <button class="btn-piccolo" data-chiedi-atto title="Fai domande solo su questo atto">Chiedi</button></span></div>
       </article>`;
@@ -214,7 +188,7 @@ function disegnaStorico(lista, filtro) {
     const aperta = stato.aperte.has(c.id);
     const t = c.meta?.tempi;
     return `<article class="voce ${aperta || c.id === stato.conversazione ? 'aperta' : ''}" data-id="${c.id}">
-      <div class="testa"><span>${esc(oraBreve(c.updated_at || c.created_at))}</span><span>${esc(c.meta?.modello || '')}</span></div>
+      <div class="testa"><span>${esc(oraBreve(c.updated_at || c.created_at))}</span><span></span></div>
       <div class="domanda" data-espandi>${esc(c.title)}</div>
       <div class="anteprima corpo" data-espandi>${aperta ? markdown(c.ultima_risposta || '') : esc(senzaMarkdown(c.ultima_risposta || ''))}</div>
       <div class="piede">
@@ -261,7 +235,7 @@ function disegnaDocumenti(lista, filtro) {
         ${i.tipo ? `<span class="etichetta bordeaux">${esc(i.tipo)}</span>` : ''}</span></div>
       <div class="domanda" data-documento>${esc(d.filename)}</div>
       ${dettagli ? `<div class="anteprima">${esc(dettagli)}</div>` : ''}
-      <div class="piede"><span class="etichetta">${d.pages ? `${d.pages} pag. · ` : ''}${d.chars} caratteri</span>
+      <div class="piede"><span class="etichetta">${d.pages ? `${d.pages} pag.` : esc((d.filename.split('.').pop() || '').toUpperCase())}</span>
         <span class="fila"><button class="btn-piccolo grigio" data-rimuovi>${ICONE.x}Rimuovi</button>
           <button class="btn-piccolo grigio" data-riassumi title="Riassunto strutturato del documento">Riassumi</button>
           <button class="btn-piccolo" data-documento>${ICONE.apri}Apri</button></span></div>
@@ -275,15 +249,8 @@ function disegnaTempi(lista, filtro) {
   const tot = ok.map((v) => v.tempi.totale_ms);
   const pp = ok.map((v) => v.tempi.prima_parola_ms).filter((x) => x != null);
   const ultimo = ok[ok.length - 1];
-  const perModello = {};
-  ok.forEach((v) => (perModello[v.modello] ||= []).push(v));
-  const righeModelli = Object.entries(perModello).map(([m, vv]) => {
-    const ts = vv.map((v) => v.tempi.tok_s).filter(Boolean);
-    return `<tr><td>${esc(m)}</td><td class="num">${vv.length}</td><td class="num">${sec(media(vv.map((v) => v.tempi.totale_ms)))}</td>
-      <td class="num">${sec(media(vv.map((v) => v.tempi.prima_parola_ms).filter((x) => x != null)))}</td><td class="num">${ts.length ? media(ts).toFixed(0) : '—'}</td></tr>`;
-  }).join('');
   const max = Math.max(1, ...tot);
-  const voci = ok.filter((v) => !filtro || v.domanda.toLowerCase().includes(filtro) || v.modello.toLowerCase().includes(filtro)).reverse();
+  const voci = ok.filter((v) => !filtro || v.domanda.toLowerCase().includes(filtro)).reverse();
   lista.innerHTML = `
     <div class="kpi">
       <div class="evidenza"><b>${sec(media(tot))}</b><span>tempo medio di risposta</span></div>
@@ -291,8 +258,6 @@ function disegnaTempi(lista, filtro) {
       <div><b>${sec(ultimo?.tempi.totale_ms)}</b><span>ultima risposta</span></div>
       <div><b>${tot.length ? sec(Math.min(...tot)) : '—'}</b><span>la più veloce</span></div>
     </div>
-    ${righeModelli ? `<div class="sequenza"><h3>Confronto modelli</h3><table class="modelli">
-      <tr><th>Modello</th><th class="num">N</th><th class="num">Medio</th><th class="num">1ª parola</th><th class="num">tok/s</th></tr>${righeModelli}</table></div>` : ''}
     <div class="legenda"><span><i style="background:var(--debole)"></i>ricerca</span><span><i style="background:var(--tenue)"></i>attesa prima parola</span><span><i style="background:var(--testo)"></i>generazione</span></div>
     ${voci.map((v) => {
       const t = v.tempi, r = t.ricerca_ms || 0, p = Math.max(0, (t.prima_parola_ms ?? t.totale_ms) - r), g = Math.max(0, t.totale_ms - r - p);
@@ -300,7 +265,7 @@ function disegnaTempi(lista, filtro) {
       return `<div class="riga-tempo" title="${esc(v.domanda)}">
         <span class="q">${esc(v.domanda)}</span><span class="t">${sec(t.totale_ms)}</span>
         <div class="barra"><i class="ricerca" style="width:${w(r)}"></i><i class="attesa" style="width:${w(p)}"></i><i class="gen" style="width:${w(g)}"></i></div>
-        <span class="dett">${esc(v.modello)} · ricerca ${r} ms · 1ª parola ${sec(t.prima_parola_ms)}${t.tok_s ? ` · ${t.tok_s} tok/s` : ''} · ${esc(oraBreve(v.ora))}</span>
+        <span class="dett">prima parola ${sec(t.prima_parola_ms)} · ${esc(oraBreve(v.ora))}</span>
       </div>`;
     }).join('') || '<div class="vuoto">Nessuna risposta da misurare.</div>'}`;
 }
@@ -457,7 +422,7 @@ function disegnaAmbito() {
   }
   sel.dataset.modalita = stato.modalita;
   sel.title = stato.modalita === 'norm' ? 'In quali leggi cercare' : 'In quali documenti cercare';
-  // in chat libera non servono: restano al loro posto ma invisibili, così la barra non si sposta
+  // controlli non pertinenti alla chat libera: nascosti con visibility per mantenere stabile il layout
   sel.classList.toggle('invisibile', stato.modalita === 'chat');
   $('#riquadro-approfondita').classList.toggle('invisibile', stato.modalita === 'chat');
 }
@@ -503,11 +468,11 @@ function sistema(testo) {
   scorri();
 }
 
-// Una fonte è un brano di documento del fascicolo oppure un articolo di legge (norma_id).
+// Una fonte può essere un brano di un documento del fascicolo oppure un articolo di legge (norma_id).
 const etichettaFonte = (f) => (f.norma_id ? f.etichetta : `${f.filename} · ${pagina(f.page)}`);
 const attributiFonte = (f) => (f.norma_id ? `data-norma="${f.norma_id}"` : `data-doc="${f.document_id}" data-pagina="${f.page ?? ''}"`);
 
-// testo del modello -> HTML: Markdown (comune.js) e citazioni [1] [2] cliccabili verso il documento o l'articolo
+// Rendering della risposta: Markdown (comune.js) e citazioni [1] [2] trasformate in link al documento o all'articolo
 function formatta(testo, fonti = []) {
   return markdown(testo).replace(/\[(\d{1,2}(?:\s*[,;]\s*\d{1,2})*)\]/g, (m, interno) => interno.split(/[,;]\s*/).map((n) => {
     const f = fonti.find((x) => x.n === Number(n));
@@ -531,8 +496,8 @@ function nuovaRisposta(orario = ora()) {
   return el;
 }
 
-// Il testo ufficiale sotto la risposta: il modello può sbagliare, l'avvocato deve poter confrontare subito.
-// Aperti gli articoli citati nella risposta (o il primo, se non ne cita nessuno); gli altri restano chiusi.
+// Testo ufficiale mostrato sotto la risposta, per consentire una verifica immediata dell'output del modello.
+// Sono espansi gli articoli citati (o il primo, in assenza di citazioni); gli altri restano compressi.
 function testiUfficiali(fonti, testo) {
   const norme = fonti.filter((f) => f.norma_id && f.text);
   if (!norme.length) return '';
@@ -558,7 +523,7 @@ function completaRisposta(el, { testo, fonti = [], meta = {}, errore = null }) {
       title="${esc((f.sospetto ? 'ATTENZIONE: questo passaggio contiene istruzioni rivolte all\'assistente (possibile manipolazione). L\'assistente le tratta come semplice testo.\n\n' : '')
         + ((f.rubrica ? f.rubrica + '\n' : '') + (f.text || '')).slice(0, 400))}">${f.sospetto ? '⚠' : ICONE.file}<b>${f.n}</b> ${esc(etichettaFonte(f))}</span>`).join('')}</div>` : ''}
     ${fonti.some((f) => f.norma_id) ? `<div class="fila">Testo vigente al ${esc((fonti.find((f) => f.vigente_al)?.vigente_al || '').split('-').reverse().join('/'))} · fonte ufficiale: ${esc([...new Set(fonti.map((f) => f.fonte).filter(Boolean))].join(', '))}</div>` : ''}
-    ${t ? `<div class="tempi-msg">prima parola <b>${sec(t.prima_parola_ms)}</b> · totale <b>${sec(t.totale_ms)}</b>${t.ricerca_ms ? ` · ricerca ${t.ricerca_ms} ms` : ''}${t.tok_s ? ` · ${t.tok_s} tok/s` : ''} · ${esc(meta.modello)}</div>` : ''}`;
+    ${t ? `<div class="tempi-msg">risposta in <b>${sec(t.totale_ms)}</b></div>` : ''}`;
   scorri();
 }
 
@@ -653,7 +618,7 @@ async function carica(files) {
         if (ev.type === 'result') esito = ev;
       }, { body: dati });
       chip.remove();
-      sistema(`Aggiunto ${f.name}: ${esito.chunks} frammenti indicizzati. `
+      sistema(`Aggiunto ${f.name}: pronto per le domande. `
         + (esito.estrazione_avviata ? 'Estrazione di parti, date e importi in corso.'
           : 'Documento lungo: per estrarre parti, date e scadenze usa Strumenti › Dati chiave.')
         + (esito.warning ? `\n⚠ ${esito.warning}` : ''));
@@ -665,7 +630,7 @@ async function carica(files) {
   }
 }
 
-// trascina e rilascia sulla chat (anche cartelle intere)
+// drag & drop sulla chat, con supporto alle cartelle
 async function fileTrascinati(dt) {
   const entrate = [...dt.items].map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
   if (!entrate.some((e) => e.isDirectory)) return [...dt.files];
@@ -695,7 +660,7 @@ zona.addEventListener('drop', async (e) => {
 // ---------------------------------------------------------------- avvio
 benvenuto();
 aggiornaTutto().then(() => {
-  // tornando da un'altra pagina si ritrova la conversazione aperta
+  // ripristino della conversazione attiva al ritorno da un'altra pagina
   let id = null;
   try { id = Number(sessionStorage.getItem(CHIAVE_CONV)) || null; } catch { /* memoria non disponibile */ }
   if (id && stato.conversazioni.some((c) => c.id === id)) caricaConversazione(id);
@@ -704,6 +669,6 @@ aggiornaTutto().then(() => {
 setInterval(() => {
   if (stato.occupato) return;
   api('/status').then((s) => { stato.server = s; disegnaStato(); }).catch(() => {});
-  // le estrazioni in background aggiornano la colonna di destra man mano che finiscono
+  // aggiornamento progressivo della colonna destra al completamento delle estrazioni in background
   if (stato.documenti.some((d) => d.estrazione === 'in attesa' || d.estrazione === 'in corso')) aggiornaElementi().catch(() => {});
 }, 5000);

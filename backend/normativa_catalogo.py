@@ -6,12 +6,14 @@ formato Akoma Ntoso nella versione vigente alla data di scaricamento.
 Il Regolamento UE sulla protezione dei dati viene invece da EUR-Lex (eur-lex.europa.eu), fonte ufficiale
 del diritto dell'Unione, riutilizzabile citando la fonte (Decisione 2011/833/UE).
 
-`sigla` è il modo in cui l'atto si cita ("art. 1385 c.c."): serve sia alle citazioni sia per riconoscere
-nelle domande un riferimento diretto a un articolo. `attivo=False`: atti voluminosi o molto specialistici,
-non indicizzati per default (si attivano cambiando il valore e rilanciando l'aggiornamento)."""
+``sigla`` è la forma con cui l'atto viene citato ("art. 1385 c.c."): è usata sia nelle citazioni sia per
+riconoscere nelle domande un riferimento diretto a un articolo. ``attivo=False`` contrassegna atti voluminosi o
+altamente specialistici, non indicizzati per impostazione predefinita (si abilitano modificando il valore e
+rieseguendo l'aggiornamento).
+"""
 
 NORMATTIVA = [
-    # area, sigla, titolo, urn, attivo
+    # campi: area, sigla, titolo, URN, attivo
     ("Costituzione", "Cost.", "Costituzione della Repubblica italiana", "urn:nir:stato:costituzione", True),
 
     ("Civile", "c.c.", "Codice civile", "urn:nir:stato:regio.decreto:1942-03-16;262", True),
@@ -97,6 +99,6 @@ NORMATTIVA = [
 ]
 
 EURLEX = [
-    # area, sigla, titolo, codice CELEX, attivo
+    # campi: area, sigla, titolo, codice CELEX, attivo
     ("Privacy", "GDPR", "Regolamento (UE) 2016/679 sulla protezione dei dati personali", "32016R0679", True),
 ]

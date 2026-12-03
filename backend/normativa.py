@@ -1,11 +1,15 @@
-"""Archivio normativo: testi ufficiali di legge (Normattiva, EUR-Lex) divisi per articolo.
+"""Archivio normativo: testi ufficiali di legge (Normattiva, EUR-Lex) strutturati per articolo.
 
-Tre modi di trovare le norme, combinati in `cerca`:
-- per riferimento esplicito ("art. 1385 c.c.", "art. 2 L. 431/1998"): si legge proprio quell'articolo;
-- per parole (indice FTS5 di SQLite): disponibile subito dopo lo scaricamento;
-- per significato (embedding bge-m3): calcolati in background, articolo dopo articolo.
+Il modulo copre l'intero ciclo: scaricamento dalle fonti ufficiali, parsing dei formati Akoma Ntoso ed
+EUR-Lex, suddivisione in parti, indicizzazione e ricerca. La funzione ``cerca`` combina tre strategie
+di recupero complementari:
 
-Aggiornamento dei testi da riga di comando:  python -m backend.normativa aggiorna [--tutti]"""
+- **riferimento esplicito** ("art. 1385 c.c.", "art. 2 L. 431/1998"): restituisce direttamente l'articolo citato;
+- **ricerca lessicale** (indice FTS5 di SQLite): disponibile subito dopo lo scaricamento;
+- **ricerca semantica** (embedding bge-m3): calcolati progressivamente in background.
+
+Aggiornamento dei testi da riga di comando: ``python -m backend.normativa aggiorna [--tutti]``
+"""
 import gzip
 import html
 import logging
@@ -28,27 +32,45 @@ log = logging.getLogger("law_prog")
 
 AKN = "{http://docs.oasis-open.org/legaldocml/ns/akn/3.0}"
 RAW_DIR = config.DATA_DIR / "normativa"
-PARTE_MAX = 1500          # caratteri: gli articoli più lunghi si dividono in parti, ai confini dei commi
-EMBED_LOTTO = 4           # gruppi piccoli: una domanda dell'avvocato aspetta al massimo ~2 s il gruppo in corso
-PAUSA_DOWNLOAD = 1.0      # secondi tra due richieste, per non sovraccaricare i siti istituzionali
-USER_AGENT = "Flawless Project (assistente legale locale, open source)"
+PARTE_MAX = 1500          # caratteri: gli articoli più lunghi sono suddivisi in parti ai confini dei commi
+EMBED_LOTTO = 4           # lotti ridotti: una richiesta interattiva attende al massimo ~2 s il completamento del lotto in corso
+PAUSA_DOWNLOAD = 1.0      # intervallo in secondi tra due richieste, per non sovraccaricare i siti istituzionali
+USER_AGENT = "Veritas AI (assistente legale locale, open source)"
 
 LATINI = sorted("bis ter quater quinquies sexies septies octies novies nonies decies undecies duodecies terdecies "
-                "quaterdecies quinquiesdecies sexiesdecies septiesdecies octiesdecies".split(), key=len, reverse=True)
-# Numero di articolo con eventuale suffisso latino: "2", "2-bis", "2 ter".
-RE_NUMERO = re.compile(rf"(\d+)\s*[-.]?\s*({'|'.join(LATINI)})?\b", re.IGNORECASE)
+                "quaterdecies quinquiesdecies quindecies sexiesdecies sexdecies septiesdecies octiesdecies "
+                "noviesdecies duodevicies undevicies vicies unvicies duovicies tervicies quatervicies".split(),
+                key=len, reverse=True)
+# Un suffisso può essere scritto in più pezzi: "septies-decies", "sex-decies", "vicies semel", "bis-decies".
+# I pezzi si uniscono togliendo spazi e trattini: "135-septies-decies" e "135-septiesdecies" sono lo stesso articolo.
+_PEZZO = rf"(?:sex[\s-]?decies|{'|'.join(LATINI)})"
+SUFFISSO = rf"{_PEZZO}(?:[\s-]?(?:semel\b|{_PEZZO}))*"
+# Sotto-numero attaccato al separatore, al massimo tre cifre, con un eventuale suffisso proprio:
+# "416-bis.1", "2506.1", "314/2", "60-bis.4-bis", "190.1-bis". "art. 18. 2" e "81/2008" restano fuori.
+SOTTO_NUMERO = rf"[./]\d{{1,3}}(?![\d/])(?:-{SUFFISSO}\b)?"
+RE_NUMERO = re.compile(rf"(\d+)(?:\s*[-.]?\s*({SUFFISSO}))?\b({SOTTO_NUMERO})?", re.IGNORECASE)
+
+
+def _unisci_suffissi(testo):
+    """Normalizza un suffisso latino: 'Bis' -> 'bis'; 'septies-decies' -> 'septiesdecies'; '.4-bis' -> '.4-bis' (il trattino prima di un suffisso resta)."""
+    return re.sub(r"(?<=[a-z])[\s-]+(?=[a-z])", "", testo.lower())
 
 
 def numero_articolo(testo):
-    """'Art. 2-bis.' -> '2-bis'; 'Articolo 1385' -> '1385'."""
+    """Estrae il numero canonico dell'articolo: 'Art. 2-bis.' -> '2-bis'; 'Articolo 1385' -> '1385'; '416 bis.1' -> '416-bis.1'; '69-vicies semel' -> '69-viciessemel'."""
     m = RE_NUMERO.search(str(testo))
     if not m:
         return None
-    return m.group(1) + (f"-{m.group(2).lower()}" if m.group(2) else "")
+    numero = m.group(1)
+    if m.group(2):
+        numero += "-" + _unisci_suffissi(m.group(2))
+    if m.group(3):
+        numero += _unisci_suffissi(m.group(3))
+    return numero
 
 
 def _pulisci(testo):
-    """Una riga di testo pulito: niente rinvii alle note e spazi normalizzati (anche gli a capo dell'XML)."""
+    """Ripulisce una riga di testo: rimuove i rinvii alle note e normalizza gli spazi (inclusi gli a capo dell'XML)."""
     testo = html.unescape(testo)
     testo = re.sub(r"\(\(\s*\d{1,4}[a-z]?\s*\)\)", " ", testo)   # ((348)): rinvio a una nota di modifica
     testo = re.sub(r"\(\d{1,4}[a-z]?\)", " ", testo)              # (129a): rinvio a una nota
@@ -57,12 +79,12 @@ def _pulisci(testo):
 
 
 def _righe_pulite(blocchi):
-    """I blocchi di testo ripuliti, uno per riga, senza quelli vuoti."""
+    """Restituisce i blocchi di testo ripuliti, uno per riga, escludendo quelli vuoti."""
     return "\n".join(r for r in (_pulisci(b) for b in blocchi) if r)
 
 
 def _paragrafi(el):
-    """Paragrafi di primo livello (quelli annidati sono già dentro il testo del genitore)."""
+    """Restituisce i paragrafi di primo livello (quelli annidati sono già inclusi nel testo del genitore)."""
     for figlio in el:
         if figlio.tag == f"{AKN}paragraph":
             yield figlio
@@ -71,17 +93,61 @@ def _paragrafi(el):
 
 
 def _testo(el, salta=()):
-    """Il testo di un elemento Akoma Ntoso, con un comma per riga. Gli elementi in salta si escludono."""
+    """Estrae il testo di un elemento Akoma Ntoso, un comma per riga, escludendo gli elementi in ``salta``."""
     if el is None:
         return ""
-    blocchi = list(_paragrafi(el)) or [x for x in el if x.tag not in salta] or [el]
+    # Un elemento privo di figli contiene direttamente il testo; uno con soli numero e rubrica (articolo vuoto) ne è privo.
+    blocchi = list(_paragrafi(el)) or [x for x in el if x.tag not in salta] or ([el] if len(el) == 0 else [])
     return _righe_pulite("".join(b.itertext()) for b in blocchi)   # un comma per riga
+
+
+# Euristica: la rubrica è un titolo, non una frase; se inizia come una frase o contiene un verbo appartiene al testo.
+_INIZIO_FRASE = re.compile(r"(?:l'|e'|è|(?:il|lo|la|i|gli|le|un|una|uno|nel|nella|nello|nei|negli|nelle|se|quando|qualora|"
+                           r"chi|chiunque|coloro|salvo|fermo|ferma|fermi|in|per|presso|ai|agli|al|alla|allo|alle|dal|"
+                           r"dalla|dai|entro|con|ove|ogni|nessun|nessuno|tutti|tutte|qualunque|sono|si|a|ad|non|chiusa|"
+                           r"chiuso|decorso|decorsi|scaduto|scaduti)\b)", re.IGNORECASE)
+# I verbi con apostrofo ("e'", "puo'") non producono un confine di parola: si verifica che seguano uno spazio o la fine.
+_VERBO = re.compile(r"(?<![\w'])(?:e'|è|sono|si|deve|devono|puo'|può|possono|ha|hanno|era|erano|viene|vengono|spetta|"
+                    r"spettano|provvede|provvedono|applica|applicano|pronuncia|stabilisce|resta|restano|abbia|abbiano|"
+                    r"sia|siano|fa|fanno|disciplina|disciplinano|dispone|prevede|prevedono|costituisce|costituiscono|"
+                    r"ordina|ordinano|tenuto|tenuta|tenuti|tenute)(?![\w'])", re.IGNORECASE)
+# Articolo privo di testo nel file ufficiale (caso presente in Normattiva): viene conservato con un rinvio alla fonte.
+TESTO_MANCANTE = "[Il testo di questo articolo manca nel file ufficiale scaricato: consultare la fonte ufficiale.]"
+
+
+def _rubrica_ordinata(rubrica):
+    """Normalizza gli spazi e rimuove quelli che precedono la punteggiatura: "illecita , nonche'" -> "illecita, nonche'"."""
+    return re.sub(r"\s+([,.;:)])", r"\1", re.sub(r"\s+", " ", rubrica)).strip()
+
+
+def _rubrica_libera(riga):
+    """Riconosce una rubrica senza parentesi su una riga a sé ("Associazioni di tipo mafioso"); altrimenti ''.
+
+    Approccio conservativo: nel dubbio la riga resta nel testo, poiché una frase scambiata per rubrica
+    andrebbe persa.
+    """
+    rubrica = re.sub(r"[\s.]+$", "", _pulisci(riga)).strip()
+    if not 3 <= len(rubrica) <= 150 or len(rubrica.split()) > 16 or not rubrica[0].isupper():
+        return ""
+    if re.search(r"AGGIORNAMENTO|ABROGAT|SOPPRESS|-{3}|^\d|[;:]", rubrica, re.IGNORECASE):
+        return ""
+    if _INIZIO_FRASE.match(rubrica) or _VERBO.search(rubrica):
+        return ""
+    return rubrica
+
+
+def _togli_inizio(testo, inizio):
+    """Rimuove il prefisso ``inizio`` (e la punteggiatura successiva) se presente; altrimenti restituisce il testo invariato."""
+    if testo.startswith(inizio):
+        return re.sub(r"^[\s.]+", "", testo[len(inizio):])
+    return testo
 
 
 # --- Lettura dei formati ufficiali -------------------------------------------------
 
 def leggi_akn(contenuto):
-    """Unità di testo di un atto in Akoma Ntoso: [(sezione, numero, rubrica, testo)].
+    """Estrae le unità di testo di un atto in Akoma Ntoso come ``[(sezione, numero, rubrica, testo)]``.
+
     Nelle leggi ordinarie gli articoli sono elementi <article>; nei codici approvati con decreto
     (codice civile, c.p.a....) ogni articolo è un allegato <doc name="CODICE CIVILE-art. 1284">."""
     root = ET.fromstring(contenuto)
@@ -89,34 +155,65 @@ def leggi_akn(contenuto):
     articoli = []
     for art in (corpo.iter(f"{AKN}article") if corpo is not None else []):
         num, rubrica = art.find(f"{AKN}num"), art.find(f"{AKN}heading")
-        articoli.append(["", numero_articolo(num.text if num is not None else ""),
-                         _pulisci("".join(rubrica.itertext())).strip("() .") if rubrica is not None else "",
-                         _testo(art, salta=(f"{AKN}num", f"{AKN}heading"))])
+        rubrica = _pulisci("".join(rubrica.itertext())).strip("() .") if rubrica is not None else ""
+        if rubrica.lower() == "null":   # Normattiva usa il valore letterale "null" per le rubriche assenti
+            rubrica = ""
+        testo = _testo(art, salta=(f"{AKN}num", f"{AKN}heading"))
+        # rubrica riportata nel primo paragrafo anziché nell'elemento dedicato: "(Delitti in materia di ...)."
+        tra_parentesi = re.match(r"\(\s*([^\n]{3,250}?)\s*\)\s*\.?\s*(?:\n|$)", testo)
+        if not rubrica and tra_parentesi:
+            rubrica, testo = tra_parentesi.group(1).strip(), testo[tra_parentesi.end():]
+            if ")" in rubrica:   # "(Minori) (Legge 6 marzo 1998, n. 40, art. 29)." -> "Minori (Legge ..., art. 29)"
+                rubrica = re.sub(r"\)\s*\(", " (", rubrica) + ")"
+        numero = numero_articolo(num.text if num is not None else "")
+        if numero and not testo.strip():
+            testo = TESTO_MANCANTE
+        articoli.append(["", numero, _rubrica_ordinata(rubrica), testo])
 
     allegati = []
+    libere = []   # (indice in allegati, testo originale prima della rimozione della rubrica senza parentesi)
     for doc in root.iter(f"{AKN}doc"):
         nome = (doc.get("name") or "").strip()
-        testo = _testo(doc.find(f"{AKN}mainBody"))
+        corpo_doc = doc.find(f"{AKN}mainBody")
+        testo = _testo(corpo_doc)
         m = re.match(r"(.*?)-\s*art\.?\s*(.+)$", nome, re.IGNORECASE)
         if not m:
             allegati.append([nome or "Allegato", None, nome, testo])
             continue
-        # il testo comincia con eventuali intestazioni (Libro, Titolo...) e "Art. 1284. (Rubrica)."
-        intestazione = re.search(r"Art\.\s*\d+(?:[\s-]*(?:" + "|".join(LATINI) + r"))?\s*\.?\s*(?:\(([^()]{0,200})\)\s*\.?)?",
-                                 testo[:600], re.IGNORECASE)
+        # il testo inizia con eventuali intestazioni (Libro, Titolo...) seguite da "Art. 1284. (Rubrica)."
+        # La rubrica aggiunta da una riforma è tra doppie parentesi: "Art. 2409-decies. (( (Azione sociale...). ))."
+        intestazione = re.search(r"Art\.\s*\d+(?:[\s-]*" + SUFFISSO + r")?(?:" + SOTTO_NUMERO + r")?\s*\.?\s*"
+                                 r"(?:\(?\s*\(([^()]{0,200})\)\s*\.?\s*\)?\s*\.?)?", testo[:600], re.IGNORECASE)
         rubrica = (intestazione.group(1) or "").strip() if intestazione else ""
         if intestazione:
             testo = testo[intestazione.end():].strip()
+            if not rubrica and corpo_doc is not None:
+                # rubrica senza parentesi, su una riga a sé nel file: "Art. 416-bis. / Associazioni di tipo mafioso / ..."
+                righe = [r for r in html.unescape("".join(corpo_doc.itertext())).split("\n") if r.strip()]
+                dopo = next((i for i, r in enumerate(righe) if re.match(r"\s*Art\.\s*\d", r)), None)
+                if dopo is not None and dopo + 1 < len(righe):
+                    rubrica = _rubrica_libera(righe[dopo + 1])
+                    pulita = _togli_inizio(testo, rubrica) if rubrica else testo
+                    if pulita == testo or not pulita:   # la riga non è in testa al testo, oppure la rimozione lo svuoterebbe
+                        rubrica = ""
+                    elif rubrica:
+                        libere.append((len(allegati), testo))
+                        testo = pulita
         else:
             # alcuni codici (c.p.a.) scrivono la rubrica senza "Art.": "Azione di annullamento 1. L'azione..."
             senza_art = re.match(r"([^\n.;:]{3,160}?)\s+(1\.\s.*)", testo, re.S)
             if senza_art:
                 rubrica, testo = senza_art.group(1).strip(), senza_art.group(2)
-        allegati.append([m.group(1).strip(), numero_articolo(m.group(2)), rubrica, testo])
+        allegati.append([m.group(1).strip(), numero_articolo(m.group(2)), _rubrica_ordinata(rubrica), testo])
 
     numerati = [a for a in allegati if a[1]]
-    # Il decreto che approva un codice ha pochi articoli (c.c.: 2, c.p.a.: 2); un codice con molti
-    # articoli propri e allegati articolati (contratti pubblici) resta invece il corpo principale.
+    # In un atto in cui quasi nessun articolo ha rubrica (disp. att. c.c.), le poche "rubriche" senza parentesi
+    # individuate sono in realtà frasi brevi del testo e vengono reintegrate.
+    if numerati and sum(1 for a in numerati if a[2]) < 0.3 * len(numerati):
+        for i, testo in libere:
+            allegati[i][2], allegati[i][3] = "", testo
+    # Il decreto di approvazione di un codice ha pochi articoli (c.c.: 2, c.p.a.: 2); un atto con molti articoli
+    # propri e allegati articolati (contratti pubblici) costituisce invece il corpo principale.
     if numerati and len(articoli) <= 5 and len(numerati) > len(articoli):
         # Codice in allegato: la parte più ampia è il corpo principale ("art. 1385 c.c."),
         # le altre restano sezioni distinte (preleggi) e gli articoli del decreto diventano "atto di approvazione".
@@ -130,7 +227,7 @@ def leggi_akn(contenuto):
 
 
 def leggi_eurlex(pagina):
-    """Articoli di un atto UE dalla pagina HTML di EUR-Lex (i considerando restano fuori)."""
+    """Estrae gli articoli di un atto UE dalla pagina HTML di EUR-Lex, esclusi i considerando."""
     pagina = pagina.split('class="oj-final"')[0]
     unita = []
     for blocco in re.split(r'(?=<p[^>]*class="oj-ti-art"[^>]*>)', pagina)[1:]:
@@ -147,13 +244,59 @@ def leggi_eurlex(pagina):
     return unita
 
 
+# Abbreviazioni seguite dal punto, dopo le quali la frase prosegue ("legge n. 89", "D.L. 12 giugno 2026", "art. 5").
+_ABBREVIAZIONE = re.compile(r"(?:n|nn|art|artt|co|lett|cfr|pag|pagg|par|ss|sez|cap|all|tab|num|sig|dott|avv|prof|"
+                            r"spett|[a-z]|[a-z]+(?:\.[a-z]+)+)", re.IGNORECASE)   # da confrontare con fullmatch
+PARTE_MIN = 150   # caratteri: una parte più breve (ad es. l'ultima frase di un articolo) viene accorpata alla precedente
+
+
+def _frasi(riga):
+    """Suddivide una riga in frasi, senza interromperla dopo le abbreviazioni."""
+    frasi, inizio = [], 0
+    for m in re.finditer(r"(?<=[.;:])\s+", riga):
+        prima = riga[inizio:m.start()]
+        if prima.endswith(".") and _ABBREVIAZIONE.fullmatch(re.split(r"[\s(«\"'’]", prima[:-1])[-1]):   # "l'art." -> "art"
+            continue
+        frasi.append(prima)
+        inizio = m.end()
+    frasi.append(riga[inizio:])
+    return [f for f in frasi if f]
+
+
+def _spezza(frase, massimo):
+    """Strategia di ripiego per "frasi" eccessivamente lunghe (tabelle di corrispondenza, elenchi).
+
+    Divide a ogni segno di punteggiatura e, se necessario, agli spazi: un taglio imperfetto è preferibile a una
+    parte che eccede la capacità di lettura del modello.
+    """
+    if len(frase) <= massimo:
+        return [frase]
+    pezzi = []
+    for pezzo in re.split(r"(?<=[.;:,])\s+", frase):
+        while len(pezzo) > massimo:
+            taglio = pezzo.rfind(" ", 0, massimo)
+            taglio = taglio if taglio > massimo // 2 else massimo
+            pezzi.append(pezzo[:taglio])
+            pezzo = pezzo[taglio:].lstrip()
+        pezzi.append(pezzo)
+    # riaggregazione dei frammenti brevi fino alla dimensione massima, sulla stessa riga
+    uniti, corrente = [], ""
+    for pezzo in pezzi:
+        if corrente and len(corrente) + len(pezzo) + 1 > massimo:
+            uniti.append(corrente)
+            corrente = ""
+        corrente = f"{corrente} {pezzo}" if corrente else pezzo
+    return uniti + ([corrente] if corrente else [])
+
+
 def dividi(testo, massimo=PARTE_MAX):
-    """Divide un articolo lungo ai confini dei commi (righe), poi delle frasi."""
+    """Suddivide un articolo lungo ai confini dei commi e poi delle frasi, evitando parti di poche parole."""
     if len(testo) <= massimo:
         return [testo]
     pezzi = []
     for riga in testo.split("\n"):
-        pezzi.extend(re.split(r"(?<=[.;:])\s+", riga) if len(riga) > massimo else [riga])
+        for frase in (_frasi(riga) if len(riga) > massimo else [riga]):
+            pezzi.extend(_spezza(frase, massimo))
     parti, corrente = [], ""
     for pezzo in pezzi:
         if corrente and len(corrente) + len(pezzo) + 1 > massimo:
@@ -162,13 +305,16 @@ def dividi(testo, massimo=PARTE_MAX):
         corrente = f"{corrente}\n{pezzo}" if corrente else pezzo
     if corrente:
         parti.append(corrente)
+    # Un frammento finale isolato ("negli altri casi si procede d'ufficio.") perde significato: viene accorpato al precedente.
+    if len(parti) > 1 and len(parti[-1]) < PARTE_MIN:
+        parti[-2:] = [f"{parti[-2]}\n{parti[-1]}"]
     return parti
 
 
 # --- Scaricamento e importazione ---------------------------------------------------
 
 def _scarica_normattiva(client, urn):
-    """Il file Akoma Ntoso di un atto, vigente oggi. Serve prima la pagina dell'atto, che ne contiene i codici."""
+    """Scarica il file Akoma Ntoso dell'atto nel testo vigente; richiede prima la pagina dell'atto, che ne fornisce i codici."""
     pagina = client.get(f"https://www.normattiva.it/uri-res/N2Ls?{urn}")
     pagina.raise_for_status()
     m = re.search(r"caricaAKN\?dataGU=(\d+)&(?:amp;)?codiceRedaz=(\w+)", pagina.text)
@@ -184,9 +330,9 @@ def _scarica_normattiva(client, urn):
 
 
 def _scarica_eurlex(client, celex):
-    """Il testo italiano di un atto dell'Unione europea, dato il suo codice CELEX."""
-    # Il sito EUR-Lex chiede una verifica anti-robot ai programmi: si usa Cellar, il servizio ufficiale
-    # dell'Ufficio delle pubblicazioni dell'UE pensato per l'accesso automatico agli stessi testi.
+    """Scarica il testo italiano di un atto dell'Unione europea a partire dal codice CELEX."""
+    # EUR-Lex richiede una verifica anti-robot ai client automatici: si utilizza Cellar, il servizio ufficiale
+    # dell'Ufficio delle pubblicazioni dell'UE progettato per l'accesso programmatico agli stessi testi.
     r = client.get(f"https://publications.europa.eu/resource/celex/{celex}",
                    headers={"Accept": "application/xhtml+xml, text/html;q=0.9", "Accept-Language": "ita"})
     r.raise_for_status()
@@ -195,9 +341,13 @@ def _scarica_eurlex(client, celex):
     return r.content
 
 
-def _importa(conn, area, sigla, titolo, fonte, urn, unita):
-    """Sostituisce un atto nell'archivio con la versione appena letta, conservando gli embedding del testo invariato."""
-    # Gli embedding degli articoli rimasti identici si conservano: niente ricalcolo dopo un aggiornamento.
+def _importa(conn, area, sigla, titolo, fonte, urn, unita, vigente_al=None):
+    """Sostituisce un atto nell'archivio con la versione appena acquisita, preservando gli embedding del testo invariato.
+
+    ``vigente_al`` indica la data di vigenza del testo; in assenza si assume la data odierna, poiché l'atto è
+    stato appena scaricato nella versione vigente.
+    """
+    # Gli embedding degli articoli invariati vengono riutilizzati, evitando ricalcoli dopo un aggiornamento.
     vecchi = {(r["sezione"], r["articolo"], r["parte"], r["testo"]): r["embedding"] for r in conn.execute(
         """SELECT n.sezione, n.articolo, n.parte, n.testo, n.embedding FROM norme n JOIN norme_atti a ON a.id = n.atto_id
            WHERE a.sigla = ? AND n.embedding IS NOT NULL""", (sigla,))}
@@ -207,7 +357,7 @@ def _importa(conn, area, sigla, titolo, fonte, urn, unita):
     conn.execute("DELETE FROM norme_atti WHERE sigla = ?", (sigla,))
     atto_id = conn.execute(
         "INSERT INTO norme_atti (sigla, titolo, area, fonte, urn, vigente_al) VALUES (?, ?, ?, ?, ?, ?)",
-        (sigla, titolo, area, fonte, urn, date.today().isoformat())).lastrowid
+        (sigla, titolo, area, fonte, urn, vigente_al or date.today().isoformat())).lastrowid
     righe = []
     for sezione, numero, rubrica, testo in unita:
         for i, parte in enumerate(dividi(testo)):
@@ -220,7 +370,7 @@ def _importa(conn, area, sigla, titolo, fonte, urn, unita):
 
 
 def catalogo(tutti=False):
-    """Gli atti da scaricare come (area, sigla, titolo, fonte, urn). Con tutti=True anche quelli facoltativi."""
+    """Elenca gli atti da scaricare come ``(area, sigla, titolo, fonte, urn)``; con ``tutti=True`` include quelli facoltativi."""
     voci = [(area, sigla, titolo, "Normattiva", urn) for area, sigla, titolo, urn, attivo in NORMATTIVA if attivo or tutti]
     voci += [(area, sigla, titolo, "EUR-Lex", f"celex:{celex}") for area, sigla, titolo, celex, attivo in EURLEX
              if attivo or tutti]
@@ -232,8 +382,10 @@ avanzamento = {"attivo": False, "fatti": 0, "totale": 0, "atto": "", "errori": [
 
 
 def aggiorna(tutti=False, solo=None, stampa=log.info, locale=False):
-    """Scarica dai siti ufficiali e importa gli atti del catalogo. Restituisce l'elenco degli errori.
-    `locale=True` rilegge le copie già scaricate (dopo una correzione della lettura), senza rete."""
+    """Scarica dalle fonti ufficiali e importa gli atti del catalogo, restituendo l'elenco degli errori.
+
+    Con ``locale=True`` rielabora le copie già scaricate (ad es. dopo una correzione del parser), senza accesso alla rete.
+    """
     if not _in_corso.acquire(blocking=False):
         raise RuntimeError("Aggiornamento della normativa già in corso")
     voci = [v for v in catalogo(tutti) if not solo or v[1] in solo]
@@ -245,10 +397,13 @@ def aggiorna(tutti=False, solo=None, stampa=log.info, locale=False):
                 avanzamento["atto"] = sigla
                 t0 = time.perf_counter()
                 try:
-                    # copia del testo ufficiale com'era il giorno dello scaricamento
+                    # copia locale del testo ufficiale alla data dello scaricamento
                     copia = RAW_DIR / f"{re.sub(r'[^\w]+', '_', sigla).strip('_')}.{'xml' if fonte == 'Normattiva' else 'html'}.gz"
+                    vigente_al = None
                     if locale:
                         contenuto = gzip.decompress(copia.read_bytes())
+                        # la data di vigenza è quella dello scaricamento, non la data corrente
+                        vigente_al = date.fromtimestamp(copia.stat().st_mtime).isoformat()
                     elif fonte == "Normattiva":
                         contenuto = _scarica_normattiva(client, urn)
                     else:
@@ -260,7 +415,7 @@ def aggiorna(tutti=False, solo=None, stampa=log.info, locale=False):
                     if not locale:
                         copia.write_bytes(gzip.compress(contenuto))
                     with db.session() as conn:
-                        articoli, parti = _importa(conn, area, sigla, titolo, fonte, urn, unita)
+                        articoli, parti = _importa(conn, area, sigla, titolo, fonte, urn, unita, vigente_al)
                     stampa(f"{sigla:24} {articoli:5} articoli, {parti:5} parti, "
                            f"{len(contenuto) / 1e6:5.1f} MB in {time.perf_counter() - t0:4.0f} s")
                 except Exception as exc:
@@ -280,7 +435,7 @@ def aggiorna(tutti=False, solo=None, stampa=log.info, locale=False):
 # --- Indicizzazione semantica (in background) ----------------------------------------
 
 def etichetta(articolo, sigla, sezione=""):
-    """Il nome di un articolo mostrato all'utente, per esempio art. 1454 c.c."""
+    """Restituisce la denominazione dell'articolo mostrata all'utente (ad esempio "art. 1454 c.c.")."""
     if not articolo:
         return f"{sezione or 'Allegato'} – {sigla}"
     if sezione and sezione != "Atto di approvazione":
@@ -291,27 +446,27 @@ def etichetta(articolo, sigla, sezione=""):
 
 
 PRIORITARI = ["c.c.", "c.p.c.", "Cost.", "c.p.", "c.p.p."]
-# Senza un atto indicato valgono le regole generali: un testo speciale (es. processo minorile) non deve scavalcare il codice.
+# In assenza di un atto indicato prevale la disciplina generale: una norma speciale (es. processo minorile) non deve sostituirsi al codice.
 BONUS_CODICI = 0.06
 MARGINE_NORME = 0.06
-# "appello penale" non deve finire sull'appello civile o amministrativo
+# disambiguazione per materia: "appello penale" non deve restituire l'appello civile o amministrativo
 BONUS_MATERIA = 0.04
-# Parole che collocano la domanda in materia penale: "reato", "querela", "imputato".
+# Indicatori lessicali della materia penale: "reato", "querela", "imputato".
 RE_PENALE = re.compile(r"\b(?:penal\w*|reat[oi]|imputat\w+|indagat\w+|querel\w+)\b", re.IGNORECASE)
-# Parole che collocano la domanda in materia civile: "civile", "civilmente".
+# Indicatori lessicali della materia civile: "civile", "civilmente".
 RE_CIVILE = re.compile(r"\bcivil\w*\b", re.IGNORECASE)
-AREA_RACCOLTA = "Raccolta Normattiva"   # atti cercabili per riferimento e per parole, senza indice semantico
+AREA_RACCOLTA = "Raccolta Normattiva"   # atti ricercabili per riferimento e per parole chiave, privi di indice semantico
 _NEL_CATALOGO = f"(SELECT id FROM norme_atti WHERE area != '{AREA_RACCOLTA}')"
 
 
 def da_indicizzare():
-    """Restano articoli del catalogo senza embedding?"""
+    """Indica se restano articoli del catalogo privi di embedding."""
     with db.session() as conn:
         return conn.execute(f"SELECT EXISTS(SELECT 1 FROM norme WHERE embedding IS NULL AND atto_id IN {_NEL_CATALOGO})").fetchone()[0] == 1
 
 
 def conteggi():
-    """Numeri per la barra di stato. Solo gli atti principali: contare tutta la raccolta sarebbe lento."""
+    """Restituisce i contatori per la barra di stato, limitati agli atti principali per ragioni di prestazioni."""
     with db.session() as conn:
         parti, indicizzate = conn.execute(f"SELECT COUNT(*), COUNT(embedding) FROM norme WHERE atto_id IN {_NEL_CATALOGO}").fetchone()
         atti = conn.execute(f"SELECT COUNT(*) FROM norme_atti WHERE area != '{AREA_RACCOLTA}'").fetchone()[0]
@@ -320,8 +475,8 @@ def conteggi():
 
 
 def indicizza_lotto():
-    """Calcola gli embedding del prossimo gruppo di articoli; restituisce quanti ne ha fatti."""
-    # prima i codici più usati, poi gli altri atti dal più breve: diventano completi il prima possibile
+    """Calcola gli embedding del lotto successivo di articoli e restituisce il numero di articoli elaborati."""
+    # ordine di priorità: prima i codici più consultati, poi gli altri atti dal più breve, per completarli quanto prima
     with db.session() as conn:
         righe = conn.execute(f"""SELECT n.id, n.sezione, n.articolo, n.rubrica, n.testo, a.sigla
                                 FROM norme n JOIN norme_atti a ON a.id = n.atto_id
@@ -341,7 +496,7 @@ def indicizza_lotto():
 
 
 def stato():
-    """Gli atti del catalogo con i conteggi, lo stato dell'aggiornamento e il numero di atti della raccolta."""
+    """Restituisce gli atti del catalogo con i conteggi, lo stato dell'aggiornamento e la dimensione della raccolta."""
     with db.session() as conn:
         atti = db.rows(conn.execute("""
             SELECT a.id, a.sigla, a.titolo, a.area, a.fonte, a.urn, a.vigente_al,
@@ -360,13 +515,13 @@ def stato():
 # --- Ricerca ----------------------------------------------------------------------
 
 def url_atto(urn, articolo=None):
-    """Il collegamento alla fonte ufficiale di un atto o, per Normattiva, di un suo articolo."""
+    """Restituisce il collegamento alla fonte ufficiale dell'atto o, per Normattiva, del singolo articolo."""
     if urn.startswith("celex:"):
         return f"https://eur-lex.europa.eu/legal-content/IT/TXT/HTML/?uri=CELEX:{urn[6:]}"
-    return f"https://www.normattiva.it/uri-res/N2Ls?{urn}" + (f"~art{articolo.replace('-', '')}" if articolo else "")
+    return f"https://www.normattiva.it/uri-res/N2Ls?{urn}" + (f"~art{re.sub(r'[-./]', '', articolo)}" if articolo else "")
 
 
-# Come si chiamano gli atti nelle domande, oltre alla sigla del catalogo.
+# Denominazioni alternative con cui gli atti sono citati nelle domande, oltre alla sigla del catalogo.
 ALIAS = {
     "c.c.": ["c.c", "cod. civ.", "codice civile"],
     "c.p.c.": ["c.p.c", "cod. proc. civ.", "codice di procedura civile"],
@@ -399,15 +554,15 @@ ALIAS = {
     "D.Lgs. 81/2008": ["testo unico sicurezza", "testo unico salute e sicurezza"],
     "Cod. ambiente": ["codice dell'ambiente", "testo unico ambientale"],
 }
-# Citazione di un atto: "L. 604/1966", "d.lgs. n. 81 del 2008". Cattura tipo, numero e anno.
+# Citazione di un atto ("L. 604/1966", "d.lgs. n. 81 del 2008"); cattura tipo, numero e anno.
 RE_LEGGE = re.compile(r"(?<![\w.])(legge|l\.|d\.\s?lgs\.?|dlgs\.?|decreto legislativo|d\.\s?l\.|decreto[- ]legge|d\.\s?p\.\s?r\.?|dpr|"
                       r"decreto del presidente della repubblica|d\.\s?m\.?|decreto ministeriale|r\.\s?d\.?|regio decreto)"
                       r"\s*(?:n\.?\s*)?(\d+)\s*(?:/\s*|\s+del\s+(?:\d{1,2}\s+\w+\s+)?)(\d{4})", re.IGNORECASE)
-# Riferimento ad articolo con suffisso latino: "art. 18", "articolo 2-bis". Cattura il numero.
-RE_ARTICOLO = re.compile(rf"\bart(?:icol[oi]|t)?\.?\s*(\d+(?:\s*[-]?\s*(?:{'|'.join(LATINI)})\b)?)", re.IGNORECASE)
-# Sigla di un atto della raccolta: "D.Lgs. 81/2008". Cattura tipo, numero e anno.
+# Riferimento ad articolo, anche con suffisso latino ("art. 18", "articolo 2-bis"); cattura il numero.
+RE_ARTICOLO = re.compile(rf"\bart(?:icol[oi]|t)?\.?\s*(\d+(?:\s*[-]?\s*{SUFFISSO}\b)?(?:{SOTTO_NUMERO})?)", re.IGNORECASE)
+# Sigla di un atto della raccolta ("D.Lgs. 81/2008"); cattura tipo, numero e anno.
 RE_SIGLA_NUMERO = re.compile(r"(L\.|D\.Lgs\.|D\.P\.R\.|D\.L\.|D\.M\.|R\.D\.)\s*(\d+)/(\d{4})")
-# Parte utile di un URN di Normattiva: "stato:legge:1966-07-15;604" dà tipo, anno e numero.
+# Porzione significativa di un URN Normattiva: da "stato:legge:1966-07-15;604" si ricavano tipo, anno e numero.
 RE_URN = re.compile(r"stato:([a-z.]+):(\d{4})-\d\d-\d\d;(\d+)")
 TIPI_URN = {"legge": "l", "decreto.legislativo": "dlgs", "decreto.legge": "dl", "regio.decreto": "rd",
             "decreto.del.presidente.della.repubblica": "dpr"}
@@ -415,7 +570,7 @@ _indici = {"n": -1, "valori": None}
 
 
 def _tipo_legge(testo):
-    """'decreto legislativo', 'D.Lgs.', 'dlgs' -> 'dlgs': "L. 81/2015" e "D.Lgs. 81/2015" sono atti diversi."""
+    """Normalizza il tipo di atto ('decreto legislativo', 'D.Lgs.', 'dlgs' -> 'dlgs'), che è discriminante: "L. 81/2015" e "D.Lgs. 81/2015" sono atti diversi."""
     t = re.sub(r"[\s.]", "", testo.lower())
     return {"legge": "l", "l": "l", "dlgs": "dlgs", "decretolegislativo": "dlgs", "dl": "dl", "decreto-legge": "dl", "decretolegge": "dl",
             "dpr": "dpr", "decretodelpresidentedellarepubblica": "dpr", "dm": "dm", "decretoministeriale": "dm",
@@ -423,7 +578,7 @@ def _tipo_legge(testo):
 
 
 def _indici_atti():
-    """Le tabelle per riconoscere gli atti citati, per nome e per numero. Si ricalcolano solo se cambiano gli atti."""
+    """Costruisce le tabelle di riconoscimento degli atti citati, per nome e per numero; sono ricalcolate solo al variare degli atti."""
     with db.session() as conn:
         n = conn.execute("SELECT MAX(rowid) FROM norme_atti").fetchone()[0] or 0
         if n == _indici["n"]:
@@ -431,7 +586,7 @@ def _indici_atti():
         atti = db.rows(conn.execute("SELECT id, sigla, titolo, area, urn FROM norme_atti"))
     nomi, numeri = {}, {}
     for a in atti:
-        if a["area"] == AREA_RACCOLTA:   # si citano per tipo e numero: i loro nomi non servono
+        if a["area"] == AREA_RACCOLTA:   # citati per tipo e numero: la denominazione non è necessaria
             numeri.update(((_tipo_legge(t), num, anno), a["id"]) for t, num, anno in RE_SIGLA_NUMERO.findall(a["sigla"]))
     for a in atti:
         if a["area"] == AREA_RACCOLTA:
@@ -439,8 +594,8 @@ def _indici_atti():
         for nome in [a["sigla"], *ALIAS.get(a["sigla"], [])]:
             nomi[nome.lower().rstrip(".")] = a["id"]
         for t, num, anno in RE_SIGLA_NUMERO.findall(f"{a['sigla']} {a['titolo']}"):
-            numeri[(_tipo_legge(t), num, anno)] = a["id"]   # gli atti principali prevalgono sulla raccolta
-        # i codici si citano anche con l'atto che li approva: "R.D. 262/1942" è il codice civile
+            numeri[(_tipo_legge(t), num, anno)] = a["id"]   # in caso di conflitto, gli atti del catalogo prevalgono sulla raccolta
+        # i codici sono citabili anche tramite l'atto di approvazione: "R.D. 262/1942" è il codice civile
         for t, anno, num in RE_URN.findall(a["urn"] or ""):
             if t in TIPI_URN:
                 numeri[(TIPI_URN[t], num, anno)] = a["id"]
@@ -451,12 +606,12 @@ def _indici_atti():
 
 
 def _atto_della_legge(numeri, m):
-    """L'id dell'atto corrispondente a una citazione trovata con RE_LEGGE, oppure None."""
+    """Restituisce l'id dell'atto corrispondente a una citazione individuata con ``RE_LEGGE``, oppure ``None``."""
     return numeri.get((_tipo_legge(m.group(1)), m.group(2), m.group(3)))
 
 
 def atti_nominati(domanda):
-    """Atti nominati nella domanda anche senza un numero di articolo ("nel codice penale...")."""
+    """Individua gli atti nominati nella domanda anche in assenza di un numero di articolo ("nel codice penale...")."""
     nomi, numeri, re_nomi = _indici_atti()
     trovati = [nomi[m.group(1).lower().rstrip(".")] for m in re_nomi.finditer(domanda)] if re_nomi else []
     trovati += [a for a in (_atto_della_legge(numeri, m) for m in RE_LEGGE.finditer(domanda)) if a]
@@ -464,14 +619,14 @@ def atti_nominati(domanda):
 
 
 def atti_assenti(domanda):
-    """Atti citati per tipo e numero che non sono nell'archivio, e cosa resta della domanda togliendo le citazioni."""
+    """Restituisce gli atti citati per tipo e numero non presenti in archivio e la domanda privata delle citazioni."""
     _, numeri, _ = _indici_atti()
     assenti = [re.sub(r"\s+", " ", m.group(0)) for m in RE_LEGGE.finditer(domanda) if not _atto_della_legge(numeri, m)]
     return list(dict.fromkeys(assenti)), RE_LEGGE.sub(" ", domanda)
 
 
 def riferimenti(domanda):
-    """Articoli citati esplicitamente nella domanda: [(atto_id, articolo)]."""
+    """Estrae gli articoli citati esplicitamente nella domanda, come ``[(atto_id, articolo)]``."""
     nomi, numeri, re_nomi = _indici_atti()
     if not nomi:
         return []
@@ -486,7 +641,7 @@ def riferimenti(domanda):
             atto = _atto_della_legge(numeri, legge)
         elif nome and nome.start() < 25:
             atto = nomi.get(nome.group(1).lower().rstrip("."))
-        if not atto:   # atto scritto prima dell'articolo: "D.Lgs. 81/2008, art. 18", "c.c. art. 1385"
+        if not atto:   # atto indicato prima dell'articolo: "D.Lgs. 81/2008, art. 18", "c.c. art. 1385"
             prima = domanda[max(0, m.start() - 40):m.start()]
             legge = next(iter(reversed(list(RE_LEGGE.finditer(prima)))), None)
             nome = next(iter(reversed(list(re_nomi.finditer(prima)))), None)
@@ -505,23 +660,23 @@ dagli dalle nel nello nella nei negli nelle sul sullo sulla sui sugli sulle è e
 puo deve devono non si ci mi ti vi ne anche più piu molto entro dopo prima mio mia tuo suo sua nostro loro questo
 questa questi quello quella cui art articolo articoli legge codice norma norme prevede previsto prevista dice stabilisce
 fare fa caso casi tempo cosa serve bisogna qual cos""".split())
-COPERTURA_MINIMA = 0.6    # quota delle parole della domanda che un articolo trovato solo per parole deve contenere
+COPERTURA_MINIMA = 0.6    # quota minima dei termini della domanda che un risultato della sola ricerca lessicale deve contenere
 
 
 def _termini(testo):
-    """Le parole utili di una domanda, ridotte alla radice e al massimo 12, per la ricerca testuale."""
+    """Estrae fino a 12 termini significativi della domanda, ridotti alla radice, per la ricerca lessicale."""
     parole = [p for p in re.findall(r"[^\W\d_]+|\d+", testo.lower()) if p not in STOPWORD and len(p) > 2]
-    # radice approssimata: "locazione", "locazioni", "locatore" -> locaz*
+    # stemming approssimato: "locazione", "locazioni", "locatore" -> locaz*
     return [p[:max(5, len(p) - 3)] + "*" if len(p) > 6 else p for p in dict.fromkeys(parole)][:12]
 
 
 def _query_fts(testo):
-    """La domanda scritta come ricerca FTS5: basta che compaia uno dei termini."""
+    """Traduce la domanda in un'espressione FTS5 in OR tra i termini."""
     return " OR ".join(_termini(testo))
 
 
 def _copre_la_domanda(riga, testo):
-    """L'articolo contiene una quota sufficiente delle parole della domanda?"""
+    """Indica se l'articolo contiene almeno ``COPERTURA_MINIMA`` dei termini della domanda."""
     termini = _termini(testo)
     articolo_testo = f"{riga['rubrica']} {riga['testo']}".lower()
     presenti = sum(bool(re.search(rf"\b{re.escape(t.rstrip('*'))}", articolo_testo)) for t in termini)
@@ -529,8 +684,11 @@ def _copre_la_domanda(riga, testo):
 
 
 def cerca_parole(testo, atti=None, limite=30, senza_indice=False, raccolta=False):
-    """Ricerca per parole negli atti principali o, con `raccolta=True`, nella raccolta generale:
-    lì devono esserci tutte le parole, perché tra tanti atti una sola parola in comune non significa nulla."""
+    """Esegue la ricerca lessicale negli atti principali o, con ``raccolta=True``, nella raccolta generale.
+
+    Nella raccolta sono richiesti tutti i termini: su un corpus così ampio la presenza di una sola parola in
+    comune non è un indicatore di pertinenza.
+    """
     termini = _termini(testo)
     if not termini:
         return []
@@ -545,7 +703,7 @@ def cerca_parole(testo, atti=None, limite=30, senza_indice=False, raccolta=False
                 f"""SELECT n.id FROM {tabella} f JOIN norme n ON n.id = f.rowid
                     WHERE {tabella} MATCH ?{filtro} ORDER BY bm25({tabella}, 3.0, 1.0) LIMIT ?""",
                 [query, *(atti or []), limite])]
-        except Exception as exc:   # sintassi FTS imprevista: meglio nessun risultato che un errore
+        except Exception as exc:   # sintassi FTS non prevista: si restituisce un risultato vuoto anziché propagare l'errore
             log.warning("Ricerca per parole non riuscita (%s): %s", query, exc)
             return []
 
@@ -555,7 +713,7 @@ _cache_lock = threading.Lock()
 
 
 def _matrice():
-    """Id, atti ed embedding di tutti gli articoli indicizzati, in memoria; si rileggono solo se il numero cambia."""
+    """Restituisce id, atti ed embedding degli articoli indicizzati da una cache in memoria, ricaricata solo al variare del loro numero."""
     with _cache_lock, db.session() as conn:
         n = conn.execute("SELECT COUNT(*) FROM norme WHERE embedding IS NOT NULL").fetchone()[0]
         if n != _cache["n"]:
@@ -566,15 +724,18 @@ def _matrice():
 
 
 def _id_codici(sigle=PRIORITARI):
-    """Gli id degli atti con queste sigle."""
+    """Restituisce gli id degli atti corrispondenti alle sigle indicate."""
     with db.session() as conn:
         return [r[0] for r in conn.execute(
             f"SELECT id FROM norme_atti WHERE sigla IN ({','.join('?' * len(sigle))})", list(sigle))]
 
 
 def cerca_significato(testo, atti=None, limite=30, margine=None):
-    """`margine`: scarta ciò che è molto meno pertinente del migliore. Ogni articolo inutile costa secondi di lettura
-    e può portare il modello fuori strada."""
+    """Esegue la ricerca semantica sugli articoli indicizzati.
+
+    ``margine`` esclude i risultati molto meno pertinenti del migliore: ogni articolo superfluo aggiunge latenza
+    e può distogliere il modello dalla risposta corretta.
+    """
     ids, atti_righe, matrice = _matrice()
     if matrice is None:
         return []
@@ -595,7 +756,7 @@ _CAMPI_ATTO = "a.sigla, a.titolo, a.urn, a.fonte AS fonte_atto, a.vigente_al, a.
 
 
 def _righe(conn, ids):
-    """Le righe degli articoli richiesti con i dati dell'atto, indicizzate per id."""
+    """Carica gli articoli richiesti con i dati dell'atto, indicizzati per id."""
     if not ids:
         return {}
     righe = conn.execute(f"""SELECT n.*, {_CAMPI_ATTO} FROM norme n JOIN norme_atti a ON a.id = n.atto_id
@@ -604,7 +765,7 @@ def _righe(conn, ids):
 
 
 def _fonte(riga, testo=None):
-    """Una riga dell'archivio nel formato usato da risposte e interfaccia."""
+    """Converte un record dell'archivio nel formato usato dalle risposte e dall'interfaccia."""
     return {"norma_id": riga["id"], "atto": riga["sigla"], "titolo_atto": riga["titolo"], "articolo": riga["articolo"],
             "rubrica": riga["rubrica"], "sezione": riga["sezione"],
             "etichetta": etichetta(riga["articolo"], riga["sigla"], riga["sezione"]),
@@ -614,7 +775,7 @@ def _fonte(riga, testo=None):
 
 
 def articolo(atto_id, numero, sezione="", massimo=3000):
-    """Testo intero di un articolo (tutte le parti), troncato a `massimo` caratteri per il prompt."""
+    """Restituisce il testo completo dell'articolo (tutte le parti), troncato a ``massimo`` caratteri per il prompt."""
     with db.session() as conn:
         parti = conn.execute(f"""SELECT n.*, {_CAMPI_ATTO} FROM norme n JOIN norme_atti a ON a.id = n.atto_id
                                 WHERE n.atto_id = ? AND n.articolo = ? AND n.sezione = ? ORDER BY n.parte""",
@@ -625,9 +786,9 @@ def articolo(atto_id, numero, sezione="", massimo=3000):
     return _fonte(dict(parti[0]), testo if len(testo) <= massimo else testo[:massimo] + " […]")
 
 
-# Inizio di una nota nel testo di Normattiva: "--------- AGGIORNAMENTO".
+# Marcatore di inizio nota nel testo di Normattiva: "--------- AGGIORNAMENTO".
 RE_NOTA = re.compile(r"-{3,}\s*AGGIORNAMENTO", re.IGNORECASE)
-# Parole delle note che possono cambiare la risposta.
+# Termini che identificano le note potenzialmente rilevanti per la risposta.
 NOTE_DA_TENERE = re.compile(r"illegittimit|corte costituzionale|abrogat|\beuro\b", re.IGNORECASE)
 ANNO_NOTE_RECENTI = 2015
 MASSIMO_PER_MODELLO = 3000
@@ -635,21 +796,24 @@ NOTE_PER_MODELLO = 800
 
 
 def _nota_utile(nota):
-    """Le note che possono cambiare la risposta: incostituzionalità, abrogazioni, importi, riforme recenti."""
+    """Estrae le note rilevanti per la risposta: incostituzionalità, abrogazioni, importi, riforme recenti."""
     return bool(NOTE_DA_TENERE.search(nota)) or any(
         int(anno) >= ANNO_NOTE_RECENTI for anno in re.findall(r"\b(?:19|20)\d\d\b", nota))
 
 
 def togli_note_storiche(testo):
-    """Toglie le note di aggiornamento solo storiche: allungano la lettura sulla CPU e non cambiano la risposta."""
+    """Rimuove le note di aggiornamento di solo interesse storico, che aumentano la latenza senza incidere sulla risposta."""
     corpo, *note = RE_NOTA.split(testo)
     utili = [f"AGGIORNAMENTO: {n.strip()}" for n in note if _nota_utile(n)]
     return "\n".join([corpo.rstrip(), *utili]).strip()
 
 
 def _parti_pertinenti(fonte, domanda, massimo):
-    """Articolo lungo: le parti più vicine alla domanda, in ordine, più le note che possono cambiare la risposta.
-    Leggere solo l'inizio perderebbe i commi successivi. Usa gli embedding già salvati: nessun calcolo sul testo."""
+    """Seleziona, per un articolo lungo, le parti più pertinenti alla domanda (in ordine) e le note rilevanti.
+
+    Limitarsi all'incipit escluderebbe i commi successivi. Utilizza gli embedding già memorizzati, senza
+    ulteriori calcoli sul testo.
+    """
     with db.session() as conn:
         parti = conn.execute("SELECT parte, testo, embedding FROM norme WHERE atto_id = ? AND articolo = ? AND sezione = ? ORDER BY parte",
                              (fonte["atto_id"], fonte["articolo"], fonte["sezione"])).fetchall()
@@ -665,7 +829,7 @@ def _parti_pertinenti(fonte, domanda, massimo):
     testo_note = "\n".join(f"AGGIORNAMENTO: {n}" for n in utili)[:NOTE_PER_MODELLO]
     domanda_vettore = llm.embed([domanda])[0]
     punteggi = [float(db.from_blob(p["embedding"]) @ domanda_vettore) for p in parti]
-    # l'inizio dell'articolo c'è sempre: contiene la regola principale ("Cosa stabilisce l'art. 18?" non ha parole utili per scegliere)
+    # l'incipit è sempre incluso, poiché contiene la regola principale ("Cosa stabilisce l'art. 18?" non ha parole utili per scegliere)
     scelte, usati = {0}, len(testo_note) + len(corpi[0])
     for i in sorted((i for i, c in enumerate(corpi) if c and i), key=lambda i: -punteggi[i]):
         if usati + len(corpi[i]) <= massimo:
@@ -681,12 +845,12 @@ def _parti_pertinenti(fonte, domanda, massimo):
 
 
 def testo_per_modello(fonte, domanda="", massimo=MASSIMO_PER_MODELLO):
-    """Il testo di una fonte da dare al modello; l'avvocato continua a vedere l'articolo con tutte le note."""
+    """Prepara il testo di una fonte per il modello; l'interfaccia continua a mostrare l'articolo integrale con le note."""
     testo = fonte["text"]
-    if testo.endswith(" […]") and fonte["articolo"]:   # il taglio potrebbe aver escluso una nota importante
+    if testo.endswith(" […]") and fonte["articolo"]:   # il troncamento potrebbe aver escluso una nota rilevante
         testo = articolo(fonte["atto_id"], fonte["articolo"], fonte["sezione"], massimo=10 ** 7)["text"]
     elif fonte["articolo"]:
-        # una parte centrale di un articolo lungo può contenere solo il seguito di una nota
+        # una parte intermedia di un articolo lungo può contenere soltanto la prosecuzione di una nota
         with db.session() as conn:
             prima = conn.execute("""SELECT p.testo FROM norme n JOIN norme p ON p.atto_id = n.atto_id AND p.sezione = n.sezione
                                     AND p.articolo = n.articolo AND p.parte < n.parte
@@ -701,14 +865,14 @@ def testo_per_modello(fonte, domanda="", massimo=MASSIMO_PER_MODELLO):
 
 
 def _inizio_atti(atti):
-    """Domanda su un atto senza parole utili ("cosa dice la legge 194/1978?"): i suoi primi articoli."""
+    """Gestisce le domande su un atto prive di termini significativi ("cosa dice la legge 194/1978?"), restituendone i primi articoli."""
     with db.session() as conn:
         return [r[0] for r in conn.execute(
             f"SELECT id FROM norme WHERE atto_id IN ({','.join('?' * len(atti))}) AND parte = 0 ORDER BY id LIMIT 6", atti)]
 
 
 def _dal_glossario(domanda):
-    """Gli articoli indicati dal glossario per i termini della domanda."""
+    """Restituisce gli articoli indicati dal glossario per i termini della domanda."""
     voci = glossario.articoli(domanda)
     if not voci:
         return []
@@ -720,8 +884,10 @@ def _dal_glossario(domanda):
 
 
 def cerca(domanda, k=None, atti=None, contesto=""):
-    """Le norme più utili per la domanda: prima gli articoli citati, poi quelli vicini per significato.
-    La ricerca per parole serve dove il significato non arriva, cioè per gli articoli non ancora indicizzati."""
+    """Recupera le norme più pertinenti alla domanda: prima gli articoli citati, poi quelli semanticamente affini.
+
+    La ricerca lessicale copre i casi non raggiungibili da quella semantica, ossia gli articoli non ancora indicizzati.
+    """
     k = k or config.TOP_K
     fonti = []
     for atto_id, numero in riferimenti(domanda):
@@ -730,25 +896,30 @@ def cerca(domanda, k=None, atti=None, contesto=""):
         trovato = articolo(atto_id, numero)
         if trovato:
             fonti.append(trovato)
-    # Con un articolo citato esplicitamente la risposta è lì: altri articoli allungherebbero solo i tempi
-    # (sulla CPU ogni articolo costa secondi di lettura). La ricerca approfondita li aggiunge comunque.
+    # Con un articolo citato esplicitamente la risposta è circoscritta: ulteriori articoli aumenterebbero solo la
+    # latenza (su CPU ciascuno costa secondi di elaborazione). La ricerca approfondita li include comunque.
     if fonti and k <= config.TOP_K:
         k = len(fonti)
     if not fonti and not atti and not atti_nominati(domanda):
         fonti = _dal_glossario(domanda)[:k]
+        # Anche gli articoli del glossario sono sufficienti da soli: il posto residuo andava al risultato semantico
+        # più vicino, spesso non pertinente (art. 840-undecies c.p.c. sulle azioni di classe, art. 50 TUB sulle banche per il decreto
+        # ingiuntivo), e il modello lo mescolava alla risposta. La ricerca approfondita li aggiunge comunque.
+        if fonti and k <= config.TOP_K:
+            k = len(fonti)
     if len(fonti) < k:
         testo = f"{contesto} {domanda}".strip()
-        # "nel codice penale..." senza numero di articolo: si cerca solo in quel codice
+        # atto nominato senza numero di articolo ("nel codice penale..."): la ricerca è limitata a quell'atto
         ambito = atti or atti_nominati(domanda) or None
-        # Misurato su domande di prova: dove un articolo è indicizzato il significato lo trova molto meglio delle
-        # parole, e fonderle lo peggiora. Ma gli atti non ancora indicizzati li raggiungono solo le parole.
+        # Evidenza sperimentale: sugli articoli indicizzati la ricerca semantica supera nettamente quella lessicale e
+        # la loro fusione peggiora i risultati; gli atti non ancora indicizzati restano però raggiungibili solo per parole.
         significato = cerca_significato(testo, ambito, margine=MARGINE_NORME if k <= config.TOP_K else None)
         parole = cerca_parole(testo, ambito, senza_indice=bool(significato))
         if ambito:
             parole += cerca_parole(testo, ambito, raccolta=True) or _inizio_atti(ambito)
         candidati = (significato or parole)[:k * 6]
-        # Posto riservato agli atti principali non ancora indicizzati. La raccolta entra solo se l'atto è citato: una legge
-        # che ne modifica un'altra riporta il testo di allora (art. 32 L. 183/2010: 270 giorni, oggi 180 nell'art. 6 L. 604/1966).
+        # Posto riservato agli atti principali non ancora indicizzati. La raccolta è consultata solo se l'atto è citato:
+        # una legge modificativa riporta il testo dell'epoca (art. 32 L. 183/2010: 270 giorni, oggi 180 nell'art. 6 L. 604/1966).
         riserve = parole[:10] if significato else []
         with db.session() as conn:
             righe = _righe(conn, candidati + riserve)
@@ -756,11 +927,11 @@ def cerca(domanda, k=None, atti=None, contesto=""):
         def abrogato(riga):
             return re.match(r"\s*(?:articolo|provvedimento) abrogato", riga["testo"], re.IGNORECASE)
 
-        # un posto va al miglior articolo non indicizzato, se contiene davvero le parole della domanda
+        # un posto è assegnato al miglior articolo non indicizzato, purché contenga effettivamente i termini della domanda
         riserva = next((righe[nid] for nid in riserve if nid in righe and not abrogato(righe[nid])
                         and _copre_la_domanda(righe[nid], testo)), None)
         posti = k - 1 if riserva and len(fonti) < k - 1 else k
-        # un articolo lungo ha più parti: ne entra al massimo una, la più pertinente
+        # per gli articoli suddivisi in più parti è ammessa al massimo una parte, la più pertinente
         gia = {(f["atto_id"], f["sezione"], f["articolo"] or f["norma_id"]) for f in fonti}
         for nid in candidati:
             if len(fonti) >= posti:
@@ -769,8 +940,8 @@ def cerca(domanda, k=None, atti=None, contesto=""):
             chiave = riga and (riga["atto_id"], riga["sezione"], riga["articolo"] or nid)
             if not riga or chiave in gia or abrogato(riga):
                 continue
-            # il più pertinente entra intero (le parti di un articolo lungo perdono il contesto),
-            # gli altri con la sola parte trovata, per non allungare troppo il prompt
+            # il più pertinente è incluso integralmente (le singole parti perderebbero il contesto),
+            # gli altri con la sola parte individuata, per contenere la lunghezza del prompt
             intero = not fonti and riga["articolo"] and articolo(riga["atto_id"], riga["articolo"], riga["sezione"])
             fonti.append(intero or _fonte(riga))
             gia.add(chiave)
@@ -783,7 +954,7 @@ def cerca(domanda, k=None, atti=None, contesto=""):
 
 
 def _parziale(fonte):
-    """La fonte contiene solo un brano dell'articolo? L'interfaccia lo dichiara accanto al testo ufficiale."""
+    """Indica se la fonte riporta solo un estratto dell'articolo, informazione esposta dall'interfaccia accanto al testo ufficiale."""
     if fonte["text"].endswith(" […]"):
         return True
     if not fonte["articolo"]:
@@ -795,7 +966,7 @@ def _parziale(fonte):
 
 
 def scheda(norma_id):
-    """Articolo intero per la pagina di consultazione, con i vicini per scorrere il codice."""
+    """Restituisce l'articolo integrale per la pagina di consultazione, con i riferimenti agli articoli adiacenti."""
     with db.session() as conn:
         riga = conn.execute("SELECT atto_id, sezione, articolo FROM norme WHERE id = ?", (norma_id,)).fetchone()
         if not riga:

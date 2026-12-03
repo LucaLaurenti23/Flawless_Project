@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scheda · Flawless Project</title>
+<title>Scheda · Veritas AI</title>
 <script src="tema.js"></script>
 <link rel="stylesheet" href="app.css">
 <style>
@@ -28,7 +28,7 @@
   <div class="riga-alta">
     <a class="marchio" href="index.html" style="color:inherit;text-decoration:none">
       <div class="logo" id="logo"></div>
-      <div>Flawless Project<small id="tipo-pagina">Scheda</small></div>
+      <div>Veritas AI<small id="tipo-pagina">Scheda</small></div>
     </a>
     <div class="spazio"></div>
     <button class="tema-btn" id="tema" title="Cambia tema: chiaro (carta) o scuro">
@@ -41,7 +41,7 @@
 
 <script src="comune.js"></script>
 <script>
-// $, esc, api, evidenzia, pagina... vengono da comune.js
+// dipende dalle utility di comune.js ($, esc, api, evidenzia, pagina...)
 $('#logo').innerHTML = ICONE.logo;
 const parametri = new URLSearchParams(location.search);
 
@@ -49,7 +49,7 @@ async function paginaDocumento(id, paginaScelta, termini) {
   const d = await api(`/documents/${id}`);
   const dati = await api(`/documents/${id}/extraction`);
   $('#tipo-pagina').textContent = 'Documento';
-  document.title = `${d.filename} · Flawless Project`;
+  document.title = `${d.filename} · Veritas AI`;
   const tipo = dati.rows.find((r) => r.categoria === 'Tipo di documento')?.valore;
   const numerate = d.pages.filter((p) => p.page).length;
   $('#pagina').innerHTML = `
@@ -70,7 +70,7 @@ async function paginaDocumento(id, paginaScelta, termini) {
 async function paginaNorma(id) {
   const a = await api(`/normativa/norme/${id}`);
   $('#tipo-pagina').textContent = 'Testo di legge';
-  document.title = `${a.etichetta} · Flawless Project`;
+  document.title = `${a.etichetta} · Veritas AI`;
   $('#pagina').dataset.linguetta = `${a.fonte} · testo ufficiale vigente`;
   const vigente = (a.vigente_al || '').split('-').reverse().join('/');
   $('#pagina').innerHTML = `
@@ -91,7 +91,7 @@ async function paginaRicerca(q) {
   const [r, norme] = await Promise.all([api(`/cases/${fascicolo}/search?q=${encodeURIComponent(q)}`),
     api(`/normativa/cerca?q=${encodeURIComponent(q)}&k=8`).catch(() => ({ risultati: [] }))]);
   $('#tipo-pagina').textContent = 'Ricerca nei documenti e nella normativa';
-  document.title = `"${q}" · Flawless Project`;
+  document.title = `"${q}" · Veritas AI`;
   const n = r.documenti.reduce((a, d) => a + d.brani.length, 0);
   const sezioneNorme = norme.risultati.length ? `<section class="sezione"><h2>Nella normativa</h2>
     ${norme.risultati.map((f) => `<a class="brano" style="display:block;color:inherit;text-decoration:none" href="scheda.html?norma=${f.norma_id}">

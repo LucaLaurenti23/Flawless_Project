@@ -1,4 +1,7 @@
-"""OCR delle pagine scansionate, sul vero motore di riconoscimento. Non serve Ollama: gli embedding sono simulati."""
+"""Test dell'OCR sulle pagine scansionate, eseguiti con il motore di riconoscimento reale.
+
+Non richiedono Ollama: gli embedding sono sostituiti da un mock.
+"""
 import hashlib
 import tempfile
 import unittest

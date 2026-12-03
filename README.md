@@ -1,4 +1,4 @@
-# Flawless Project
+# Veritas AI
 
 Assistente IA per studi legali italiani che funziona interamente sul computer dell'utente: documenti e conversazioni
 non vengono inviati a servizi esterni. Risponde sui documenti del fascicolo e sulla normativa italiana, citando sempre
@@ -113,6 +113,12 @@ poi quelli indicati dal glossario, poi quelli vicini per significato; il modello
 
 Le impostazioni sono in `backend/config.py` e si cambiano con variabili d'ambiente `LAW_<NOME>`, per esempio
 `LAW_NUM_CTX=8192` per ridurre la RAM usata.
+
+Per adattare il programma a un singolo computer senza toccare il codice, scrivi le stesse righe (`LAW_NUM_THREAD=8`)
+in un file `.env` accanto a `avvia.py`: viene letto all'avvio e non finisce nel repository. Una variabile d'ambiente
+già impostata nel sistema vale più del file. Conviene mettere nel `.env` solo i parametri di velocità (come
+`NUM_THREAD`) e lasciare uguali quelli che cambiano le risposte (`NUM_CTX`, `TOP_K`), così la stessa domanda dà la
+stessa risposta su ogni computer.
 
 Il nome interno `law_prog` resta nel file del database, nei log e nella cartella del progetto.
 

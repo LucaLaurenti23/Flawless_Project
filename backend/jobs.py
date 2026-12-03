@@ -1,6 +1,10 @@
-"""Lavoro in background, un compito alla volta e sempre dopo le richieste dell'avvocato:
-1. estrazione dei dati chiave: da sola per i documenti brevi, a richiesta per quelli lunghi (ha la precedenza);
-2. indicizzazione semantica della normativa, un gruppo di articoli alla volta, finché ne restano."""
+"""Coda di elaborazione in background.
+
+Un unico worker esegue un compito alla volta, con priorità inferiore rispetto alle richieste interattive dell'utente:
+
+1. estrazione dei dati chiave: automatica per i documenti brevi, su richiesta per quelli lunghi (priorità alta);
+2. indicizzazione semantica della normativa, a lotti di articoli, finché restano articoli da elaborare.
+"""
 import logging
 import queue
 import threading
@@ -10,30 +14,33 @@ from . import config, db, features, llm, normativa
 
 log = logging.getLogger("law_prog")
 _queue = queue.Queue()
-SVEGLIA = object()   # mette in moto il lavoratore (es. dopo un aggiornamento della normativa)
+SVEGLIA = object()   # sentinella che riattiva il worker (ad es. dopo un aggiornamento della normativa)
 
 
 def _status(document_id, status, error=""):
-    """Aggiorna lo stato dell'estrazione, se il documento esiste ancora (può essere stato cancellato nel frattempo)."""
+    """Aggiorna lo stato dell'estrazione, solo se il documento esiste ancora (potrebbe essere stato eliminato)."""
     with db.session() as conn:
         if conn.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone():
             db.save_extraction(conn, document_id, status, error=error)
 
 
 def enqueue(document_id):
-    """Mette un documento in coda per l'estrazione."""
+    """Accoda un documento per l'estrazione dei dati chiave."""
     _status(document_id, "in attesa")
     _queue.put(document_id)
 
 
 def _breve(conn, document_id):
-    """Il documento è abbastanza corto per l'estrazione automatica?"""
+    """Indica se il documento rientra nella soglia ``EXTRACT_AUTO_CHARS`` per l'estrazione automatica."""
     trovato = conn.execute("SELECT chars FROM documents WHERE id = ?", (document_id,)).fetchone()
     return bool(trovato) and (trovato[0] or 0) <= config.EXTRACT_AUTO_CHARS
 
 
 def automatica(document_id):
-    """Dopo il caricamento: estrae da solo i documenti brevi. Restituisce True se l'estrazione è partita."""
+    """Avvia l'estrazione automatica dopo il caricamento, se il documento è breve.
+
+    Restituisce ``True`` se il documento è stato accodato.
+    """
     with db.session() as conn:
         breve = _breve(conn, document_id)
     if breve:
@@ -42,15 +49,15 @@ def automatica(document_id):
 
 
 def sveglia():
-    """Fa ripartire il lavoratore, che altrimenti resterebbe in attesa di un documento."""
+    """Riattiva il worker, che altrimenti resterebbe bloccato in attesa di un documento."""
     _queue.put(SVEGLIA)
 
 
 def _estrai(document_id):
-    """Esegue l'estrazione di un documento e ne registra l'eventuale errore senza fermare il lavoratore."""
+    """Esegue l'estrazione di un documento; un eventuale errore viene registrato senza interrompere il worker."""
     try:
         _status(document_id, "in corso")
-        with llm.background():   # le domande dell'avvocato passano avanti
+        with llm.background():   # priorità bassa: le richieste interattive hanno la precedenza
             for _ in features.extract(document_id):
                 pass
     except Exception as exc:
@@ -62,7 +69,7 @@ def _estrai(document_id):
 
 
 def _indicizza_normativa():
-    """Calcola gli embedding di un gruppo di articoli; dopo un errore aspetta un minuto prima di riprovare."""
+    """Calcola gli embedding di un lotto di articoli; in caso di errore attende 60 secondi prima del nuovo tentativo."""
     try:
         with llm.background():
             normativa.indicizza_lotto()
@@ -72,9 +79,9 @@ def _indicizza_normativa():
 
 
 def _worker():
-    """Ciclo del lavoro in background: estrae i documenti in coda e, nei momenti liberi, indicizza la normativa."""
+    """Ciclo principale del worker: elabora i documenti in coda e, quando la coda è vuota, indicizza la normativa."""
     while True:
-        # Con articoli ancora da indicizzare non si resta fermi ad aspettare documenti.
+        # Se restano articoli da indicizzare, la lettura dalla coda non è bloccante.
         attesa = 0 if normativa.da_indicizzare() else None
         try:
             compito = _queue.get(timeout=attesa) if attesa is not None else _queue.get()
@@ -86,8 +93,11 @@ def _worker():
 
 
 def start():
-    """Carica i modelli in memoria, poi avvia il lavoratore e riprende le estrazioni brevi rimaste a metà.
-    Quelle dei documenti lunghi tornano "non eseguite": è l'avvocato a decidere se rifarle."""
+    """Avvia il worker in un thread dedicato, dopo aver caricato i modelli in memoria.
+
+    Le estrazioni interrotte dei documenti brevi vengono riaccodate; quelle dei documenti lunghi tornano allo
+    stato "non eseguita", così che sia l'utente a decidere se ripeterle.
+    """
     with db.session() as conn:
         rimaste = [r[0] for r in conn.execute(
             "SELECT document_id FROM extractions WHERE status IN ('in attesa', 'in corso') ORDER BY document_id")]
@@ -105,5 +115,5 @@ def start():
 
 
 def pending():
-    """Quanti documenti sono in coda per l'estrazione."""
+    """Restituisce il numero di documenti in attesa di estrazione (escluse le sentinelle)."""
     return sum(1 for x in list(_queue.queue) if x is not SVEGLIA)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scadenze · Flawless Project</title>
+<title>Scadenze · Veritas AI</title>
 <script src="tema.js"></script>
 <link rel="stylesheet" href="app.css">
 <style>
@@ -15,7 +15,13 @@
   .sezione { margin-top: 26px; }
   .sezione > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--debole); margin: 0 0 6px; }
   .scadenza { color: inherit; text-decoration: none; }
-  .scadenza:hover { background: var(--scheda); }
+  a.scadenza:hover { background: var(--scheda); }
+  .fonti-data { list-style: none; margin: 6px 0 0; padding: 0; }
+  .fonti-data li { font-size: 12px; color: var(--tenue); padding: 3px 0 3px 10px; border-left: 2px solid var(--bordo); }
+  .fonti-data li + li { margin-top: 3px; }
+  .fonti-data a { color: inherit; font-weight: 700; text-decoration: none; }
+  .fonti-data a:hover { text-decoration: underline; }
+  .fonti-data span { display: block; color: var(--debole); }
 </style>
 </head>
 <body class="scheda">
@@ -23,7 +29,7 @@
   <div class="riga-alta">
     <a class="marchio" href="index.html" style="color:inherit;text-decoration:none">
       <div class="logo" id="logo"></div>
-      <div>Flawless Project<small>Scadenzario</small></div>
+      <div>Veritas AI<small>Scadenzario</small></div>
     </a>
     <div class="spazio"></div>
     <label class="scelta-modello">Fascicolo <select id="fascicolo" class="fascicolo"></select></label>
@@ -37,7 +43,7 @@
 
 <script src="comune.js"></script>
 <script>
-// $, esc, api, dataIt, pagina... vengono da comune.js
+// dipende dalle utility di comune.js ($, esc, api, dataIt, pagina...)
 $('#logo').innerHTML = ICONE.logo;
 const GIORNO = 86400000;
 const oggi = new Date(new Date().toDateString());
@@ -50,17 +56,27 @@ function quando(e) {
   return { classe: giorni <= 15 ? 'imminente' : '', sotto: `tra ${giorni} giorni` };
 }
 
-function riga(e, tipo) {
+const indirizzo = (f) => `scheda.html?doc=${f.document_id}${f.pagina ? `&p=${f.pagina}` : ''}&q=${encodeURIComponent(f.valore)}`;
+const dove = (f) => `${f.tipo} · ${esc(f.filename)} · ${esc(pagina(f.pagina))}${f.data_iso ? '' : ` · «${esc(f.valore)}»`}`;
+
+function riga(e) {
   const q = quando(e);
-  return `<a class="scadenza ${q.classe}" href="scheda.html?doc=${e.document_id}${e.pagina ? `&p=${e.pagina}` : ''}&q=${encodeURIComponent(e.valore)}">
-    <div class="quando">${e.data_iso ? esc(dataIt(e.data_iso)) : esc(e.valore)}<small>${esc(q.sotto)}</small></div>
-    <div class="cosa"><b>${esc(e.dettaglio || e.valore)}</b><div>${tipo} · ${esc(e.filename)} · ${esc(pagina(e.pagina))}${e.data_iso ? '' : ` · «${esc(e.valore)}»`}</div></div>
-    <span>${e.verificato ? '' : '<span class="etichetta attenzione">da verificare</span>'}</span></a>`;
+  const data = `<div class="quando">${e.data_iso ? esc(dataIt(e.data_iso)) : esc(e.valore)}<small>${esc(q.sotto)}</small></div>`;
+  const verifica = `<span>${e.verificato ? '' : '<span class="etichetta attenzione">da verificare</span>'}</span>`;
+  if (e.fonti.length < 2) {
+    return `<a class="scadenza ${q.classe}" href="${indirizzo(e)}">${data}
+      <div class="cosa"><b>${esc(e.dettaglio || e.valore)}</b><div>${dove(e)}</div></div>${verifica}</a>`;
+  }
+  // Date ricorrenti in più documenti: una sola riga, con descrizione e collegamento per ciascun documento.
+  return `<div class="scadenza ${q.classe}">${data}
+    <div class="cosa"><b>${esc(e.dettaglio || e.valore)}</b><div>${e.fonti.length} documenti</div>
+      <ul class="fonti-data">${e.fonti.map((f) => `<li><a href="${indirizzo(f)}">${esc(f.dettaglio || f.valore)}</a>
+        <span>${dove(f)}</span></li>`).join('')}</ul></div>${verifica}</div>`;
 }
 
 async function disegna(fascicolo) {
-  const { elementi, documenti } = await api(`/cases/${fascicolo}/elements`);
-  const tutte = [...elementi.scadenze.map((e) => ({ ...e, tipo: 'Scadenza' })), ...elementi.date.map((e) => ({ ...e, tipo: 'Data' }))];
+  // deduplicazione ed esclusione delle date generiche sono delegate al server (elements.scadenzario)
+  const { scadenzario: tutte, documenti } = await api(`/cases/${fascicolo}/elements`);
   const iso = new Date(oggi.getTime() - oggi.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const future = tutte.filter((e) => e.data_iso && e.data_iso >= iso).sort((a, b) => a.data_iso.localeCompare(b.data_iso));
   const passate = tutte.filter((e) => e.data_iso && e.data_iso < iso).sort((a, b) => b.data_iso.localeCompare(a.data_iso));
@@ -69,7 +85,7 @@ async function disegna(fascicolo) {
   const daAvviare = documenti.filter((d) => d.estrazione === 'non eseguita').length;
   const imminenti = future.filter((e) => quando(e).classe === 'imminente').length;
   const sezione = (titolo, voci, vuoto) => `<section class="sezione"><h2>${titolo}</h2>
-    ${voci.map((e) => riga(e, e.tipo)).join('') || `<div class="vuoto">${vuoto}</div>`}</section>`;
+    ${voci.map((e) => riga(e)).join('') || `<div class="vuoto">${vuoto}</div>`}</section>`;
   $('#pagina').innerHTML = `<div class="intestazione"><h1>Scadenze e termini</h1>
       <p>Date e scadenze estratte in automatico dai documenti del fascicolo. Vanno sempre controllate sull'atto: clicca una riga per aprire la pagina.</p>
       <div class="riassunto"><span class="etichetta bordeaux">${future.length} in arrivo</span>

@@ -1,6 +1,8 @@
-"""Test automatici. Lavorano su un archivio temporaneo: l'archivio reale in data/ non viene mai toccato.
+"""Suite di test automatici.
 
-La cartella temporanea va impostata qui, prima che qualunque test importi backend.config."""
+I test operano su un archivio temporaneo isolato: l'archivio reale in ``data/`` non viene mai modificato.
+La cartella temporanea è configurata qui, prima che qualunque test importi ``backend.config``.
+"""
 import atexit
 import os
 import shutil

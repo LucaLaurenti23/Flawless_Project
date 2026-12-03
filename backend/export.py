@@ -1,8 +1,11 @@
-"""Impaginazione di lettere e atti scritti dal modello: la stessa struttura serve al file Word e all'anteprima.
+"""Impaginazione di lettere e atti generati dal modello.
 
-Il modello scrive testo semplice; qui si riconoscono i blocchi tipici di una lettera o di un atto
-(luogo e data, destinatario, modalità di invio, oggetto, corpo, elenchi, titoli, saluti, firma)
-e li si impagina come in uno studio legale. I punti [DA COMPLETARE] e [DA VERIFICARE] vengono evidenziati."""
+Il modello produce testo semplice; il modulo ne riconosce i blocchi strutturali tipici di una lettera o di un
+atto (luogo e data, destinatario, modalità di invio, oggetto, corpo, elenchi, titoli, saluti, firma) e li
+impagina secondo le convenzioni di uno studio legale. La stessa analisi alimenta sia l'esportazione in Word sia
+l'anteprima HTML, garantendo un risultato coerente. I segnaposto [DA COMPLETARE] e [DA VERIFICARE] vengono
+evidenziati.
+"""
 import html
 import io
 import re
@@ -14,32 +17,32 @@ from docx.shared import Cm, Pt
 
 FONT = "Times New Roman"
 
-# Un dato ancora da inserire: "[DA COMPLETARE: importo]".
+# Segnaposto per un dato mancante: "[DA COMPLETARE: importo]".
 RE_SEGNAPOSTO = r"\[DA (?:COMPLETARE|VERIFICARE)[^\]]*\]"
-# Riga con luogo e data: "Roma, lì 5 marzo 2026".
+# Intestazione con luogo e data: "Roma, lì 5 marzo 2026".
 RE_DATA = re.compile(rf"^(?:{RE_SEGNAPOSTO}|[A-ZÀ-Ý][\w'À-ÿ .-]{{1,40}}),\s*(?:li\s*|lì\s*)?(?:{RE_SEGNAPOSTO}|\d{{1,2}})", re.I)
-# Riga del destinatario: "Spett.le Alfa S.r.l.", "Egr. Sig. Rossi", "Al Tribunale di Roma".
+# Indicazione del destinatario: "Spett.le Alfa S.r.l.", "Egr. Sig. Rossi", "Al Tribunale di Roma".
 RE_DESTINATARIO = re.compile(r"^(?:Spett\.?(?:le|li)?|Egr\.?(?:egio)?|Gent\.?(?:ma|mo|mi)?|Ill\.?(?:mo|ma|mi)|Preg\.?(?:mo|ma)|"
                              r"Al(?:la|lo|l'|)\s|Ai\s|Agli\s|Alle\s|Destinatari[oa]:)", re.I)
-# Modalità di invio: "A mezzo PEC", "Raccomandata a.r.".
+# Modalità di trasmissione: "A mezzo PEC", "Raccomandata a.r.".
 RE_INVIO = re.compile(r"^(?:a mezzo|tramite|via\s|raccomandata|pec\b|posta elettronica|anticipata|consegna a mano)", re.I)
-# Riga dell'oggetto: "Oggetto: diffida".
+# Oggetto della comunicazione: "Oggetto: diffida".
 RE_OGGETTO = re.compile(r"^(?:oggetto|ogg\.)\s*:", re.I)
-# Formula di chiusura breve: "Distinti saluti.".
+# Formula di congedo breve: "Distinti saluti.".
 RE_SALUTI = re.compile(r"^(?:distinti|cordiali|i migliori|con osservanza|in attesa|ringraziando|con i migliori)[^.]{0,60}[.,]?$", re.I)
-# Riga della firma: "Avv. Mario Rossi", "Il difensore".
+# Blocco firma: "Avv. Mario Rossi", "Il difensore".
 RE_FIRMA = re.compile(r"^(?:\(?avv\.|avvocat[oa]|il difensore|firma|f\.to|dott\.|\[DA COMPLETARE: (?:firma|avvocato))", re.I)
-# Inizio di una voce di elenco: "- voce", "1. voce", "a) voce".
+# Marcatore di voce di elenco: "- voce", "1. voce", "a) voce".
 RE_ELENCO = re.compile(r"^\s*(?:[-–•*]|\d{1,2}[.)]|[a-z][.)])\s+")
 
 
 def _semplice(riga):
-    """La riga senza marcatori markdown, per riconoscerne il tipo."""
+    """Restituisce la riga priva di marcatori Markdown, per classificarne il tipo."""
     return re.sub(r"\*\*|__|^#+\s*", "", riga).strip()
 
 
 def _titolo(riga):
-    """Righe di titolo degli atti: '# ...' oppure brevi e tutte maiuscole (TRIBUNALE DI MILANO, P.Q.M.)."""
+    """Indica se la riga è un titolo: intestazione '# ...' oppure riga breve interamente maiuscola (TRIBUNALE DI MILANO, P.Q.M.)."""
     if re.match(r"^#{1,6}\s", riga):
         return True
     testo = _semplice(riga)
@@ -47,12 +50,15 @@ def _titolo(riga):
     return 2 < len(testo) <= 80 and len(lettere) >= 3 and all(c.isupper() for c in lettere) and not RE_SEGNAPOSTO_SOLO.match(testo)
 
 
-# Una riga composta solo da un dato ancora da inserire.
+# Riga costituita unicamente da un segnaposto.
 RE_SEGNAPOSTO_SOLO = re.compile(rf"^{RE_SEGNAPOSTO}$")
 
 
 def struttura(testo):
-    """[(tipo, [righe])]: tipi data, destinatario, invio, oggetto, titolo, elenco, testo, saluti, firma."""
+    """Suddivide il testo in blocchi ``[(tipo, [righe])]``.
+
+    Tipi riconosciuti: data, destinatario, invio, oggetto, titolo, elenco, testo, saluti, firma.
+    """
     righe = [r.rstrip() for r in testo.replace("\r", "").split("\n")]
     blocchi, corrente = [], []
     for riga in righe + [""]:
@@ -82,7 +88,7 @@ def struttura(testo):
         elif ultimi and RE_FIRMA.match(primo) and breve and len(blocco) <= 4:
             risultato.append(("firma", blocco))
         else:
-            # dentro un blocco di testo: titoli, voci di elenco e paragrafi
+            # corpo del documento: titoli, voci di elenco e paragrafi
             for riga in blocco:
                 if _titolo(riga):
                     risultato.append(("titolo", [riga]))
@@ -94,7 +100,7 @@ def struttura(testo):
 
 
 def _pezzi(riga):
-    """(testo, grassetto, segnaposto) per una riga: **grassetto** e segnaposti da completare."""
+    """Scompone una riga in segmenti ``(testo, grassetto, segnaposto)``, gestendo **grassetto** e segnaposto."""
     riga = re.sub(r"^#{1,6}\s*", "", riga)
     for parte in re.split(rf"(\*\*.+?\*\*|{RE_SEGNAPOSTO})", riga):
         if not parte:
@@ -108,7 +114,7 @@ def _pezzi(riga):
 
 
 def _voce_elenco(riga):
-    """Separa una voce di elenco nel suo segno (trattino, "1.", "a)") e nel testo."""
+    """Separa una voce di elenco nel marcatore (trattino, "1.", "a)") e nel testo."""
     m = RE_ELENCO.match(riga)
     segno = m.group(0).strip()
     return ("–" if segno in "-–•*" else segno), riga[m.end():]
@@ -117,7 +123,7 @@ def _voce_elenco(riga):
 # --- Word -----------------------------------------------------------------------
 
 def to_docx(testo):
-    """Impagina il testo di una bozza in un documento Word A4 e ne restituisce i byte."""
+    """Impagina il testo di una bozza in un documento Word A4 e ne restituisce il contenuto binario."""
     documento = docx.Document()
     sezione = documento.sections[0]
     sezione.page_width, sezione.page_height = Cm(21), Cm(29.7)
@@ -150,7 +156,7 @@ def to_docx(testo):
     for tipo, righe in struttura(testo):
         ultima = len(righe) - 1
         if precedente == "elenco" and tipo != "elenco":
-            documento.add_paragraph().paragraph_format.space_after = Pt(0)   # stacco dopo un elenco
+            documento.add_paragraph().paragraph_format.space_after = Pt(0)   # spaziatura di chiusura dell'elenco
         precedente = tipo
         for n, riga in enumerate(righe):
             dopo = 12 if n == ultima else 0
@@ -181,7 +187,7 @@ def to_docx(testo):
 # --- Anteprima HTML (stesse regole del Word) --------------------------------------
 
 def to_html(testo):
-    """Impagina il testo di una bozza in HTML per l'anteprima, evidenziando i campi da completare."""
+    """Produce l'anteprima HTML della bozza, con le stesse regole del Word ed evidenza dei campi da completare."""
     def riga_html(riga):
         out = []
         for testo_pezzo, bold, segnaposto in _pezzi(riga):

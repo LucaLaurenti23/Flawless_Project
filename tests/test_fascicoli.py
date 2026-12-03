@@ -1,4 +1,4 @@
-"""Separazione tra fascicoli e protezione dei testi di legge, su un archivio temporaneo."""
+"""Test di isolamento tra fascicoli e di integrità dell'archivio normativo, su un archivio temporaneo."""
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,7 +16,7 @@ class ArchivioDiProva(unittest.TestCase):
     def setUpClass(cls):
         assert config.DATA_DIR != config.ROOT / "data", "I test non devono usare l'archivio reale"
         db.init()
-        cls.api = TestClient(main.app)   # senza "with": il lavoro in background non parte
+        cls.api = TestClient(main.app)   # senza "with" il lifespan non viene eseguito e il worker in background non si avvia
 
     def nuovo_fascicolo(self, nome):
         risposta = self.api.post("/api/cases", json={"name": nome})

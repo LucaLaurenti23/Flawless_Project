@@ -1,4 +1,8 @@
-"""Archivio SQLite: fascicoli, documenti, frammenti indicizzati, conversazioni e modelli di bozza."""
+"""Livello di persistenza su SQLite.
+
+Definisce lo schema (fascicoli, documenti, frammenti indicizzati, conversazioni, modelli di bozza), gestisce le
+migrazioni degli archivi creati da versioni precedenti e fornisce funzioni di accesso ai dati.
+"""
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -110,7 +114,7 @@ CREATE INDEX IF NOT EXISTS idx_raccolta_coda ON raccolta_coda(stato, priorita, a
 
 DEFAULT_CASE = "Generale"
 
-# Modelli di esempio: vanno rivisti e adattati dallo studio prima dell'uso reale.
+# Modelli di esempio forniti a titolo dimostrativo: devono essere rivisti dallo studio prima dell'uso operativo.
 SEED_TEMPLATES = {
     "Diffida ad adempiere": """{{luogo}}, {{data}}
 
@@ -171,8 +175,8 @@ Avv. {{avvocato}}
 
 
 def connect():
-    """Apre una connessione con righe leggibili per nome, chiavi esterne attive e modalità WAL."""
-    conn = sqlite3.connect(config.DB_PATH, timeout=60)   # la raccolta scrive da un processo separato
+    """Apre una connessione con accesso alle colonne per nome, vincoli di chiave esterna attivi e journal WAL."""
+    conn = sqlite3.connect(config.DB_PATH, timeout=60)   # timeout ampio: la raccolta normativa scrive da un processo separato
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -181,7 +185,7 @@ def connect():
 
 @contextmanager
 def session():
-    """Contesto per usare l'archivio: conferma le modifiche se non ci sono errori e chiude sempre la connessione."""
+    """Context manager transazionale: esegue il commit in assenza di eccezioni e chiude sempre la connessione."""
     conn = connect()
     try:
         yield conn
@@ -191,8 +195,11 @@ def session():
 
 
 def _migra_conversazioni():
-    """Archivi creati prima della modalità Normativa: il vincolo sul tipo di conversazione va allargato.
-    SQLite non modifica i vincoli: si ricrea la tabella, con le chiavi esterne spente per non perdere i messaggi."""
+    """Migra gli archivi precedenti alla modalità Normativa, estendendo il vincolo sul tipo di conversazione.
+
+    SQLite non consente di modificare un vincolo esistente: la tabella viene ricreata con le chiavi esterne
+    temporaneamente disattivate, così da preservare i messaggi collegati.
+    """
     conn = sqlite3.connect(config.DB_PATH)
     try:
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'conversations'").fetchone()
@@ -217,13 +224,13 @@ def _migra_conversazioni():
 
 
 def init():
-    """Prepara cartelle e tabelle, aggiorna gli archivi creati da versioni precedenti e inserisce i dati iniziali."""
+    """Inizializza cartelle e schema, applica le migrazioni necessarie e inserisce i dati iniziali."""
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.FILES_DIR.mkdir(parents=True, exist_ok=True)
     _migra_conversazioni()
     with session() as conn:
         conn.executescript(SCHEMA)
-        # archivi creati prima dei tempi di risposta: aggiunge la colonna mancante
+        # migrazione: aggiunge la colonna introdotta con la misura dei tempi di risposta
         if "meta" not in {r["name"] for r in conn.execute("PRAGMA table_info(messages)")}:
             conn.execute("ALTER TABLE messages ADD COLUMN meta TEXT DEFAULT '{}'")
         conn.execute("INSERT OR IGNORE INTO cases (name) VALUES (?)", (DEFAULT_CASE,))
@@ -232,12 +239,12 @@ def init():
 
 
 def rows(cursor):
-    """Tutte le righe del cursore, come dizionari."""
+    """Restituisce tutte le righe del cursore come lista di dizionari."""
     return [dict(r) for r in cursor.fetchall()]
 
 
 def one(cursor):
-    """La prima riga del cursore come dizionario, oppure None."""
+    """Restituisce la prima riga del cursore come dizionario, oppure ``None``."""
     row = cursor.fetchone()
     return dict(row) if row else None
 
@@ -245,19 +252,19 @@ def one(cursor):
 # --- Embedding <-> BLOB -----------------------------------------------------
 
 def to_blob(vector):
-    """Converte un vettore di embedding in byte (float a 32 bit) per salvarlo nell'archivio."""
+    """Serializza un vettore di embedding in byte (float32) per la memorizzazione come BLOB."""
     return np.asarray(vector, dtype=np.float32).tobytes()
 
 
 def from_blob(blob):
-    """Ricostruisce un vettore di embedding dai byte salvati nell'archivio."""
+    """Deserializza un vettore di embedding da un BLOB float32."""
     return np.frombuffer(blob, dtype=np.float32)
 
 
 # --- Conversazioni ------------------------------------------------------------
 
 def create_conversation(conn, case_id, kind, title):
-    """Crea una conversazione e ne restituisce l'id. Il titolo si ferma a 80 caratteri."""
+    """Crea una conversazione e ne restituisce l'identificativo; il titolo è troncato a 80 caratteri."""
     cur = conn.execute(
         "INSERT INTO conversations (case_id, kind, title) VALUES (?, ?, ?)",
         (case_id, kind, title[:80]),
@@ -266,7 +273,7 @@ def create_conversation(conn, case_id, kind, title):
 
 
 def add_message(conn, conversation_id, role, content, sources=None, meta=None):
-    """Salva un messaggio con le fonti usate e i dati accessori (per esempio i tempi di risposta)."""
+    """Registra un messaggio con le fonti citate e i metadati accessori (ad esempio i tempi di risposta)."""
     conn.execute(
         "INSERT INTO messages (conversation_id, role, content, sources, meta) VALUES (?, ?, ?, ?, ?)",
         (conversation_id, role, content, json.dumps(sources or [], ensure_ascii=False),
@@ -275,7 +282,7 @@ def add_message(conn, conversation_id, role, content, sources=None, meta=None):
 
 
 def get_messages(conn, conversation_id):
-    """I messaggi di una conversazione in ordine cronologico, con fonti e dati accessori già decodificati."""
+    """Restituisce i messaggi di una conversazione in ordine cronologico, con fonti e metadati già decodificati."""
     messages = rows(conn.execute(
         "SELECT role, content, sources, meta, created_at FROM messages WHERE conversation_id = ? ORDER BY id",
         (conversation_id,),
@@ -289,7 +296,7 @@ def get_messages(conn, conversation_id):
 # --- Estrazione dei dati chiave -------------------------------------------------
 
 def save_extraction(conn, document_id, status, rows=None, error=""):
-    """Stato dell'estrazione di un documento; `rows=None` lascia i dati già estratti."""
+    """Aggiorna lo stato dell'estrazione di un documento; con ``rows=None`` i dati già estratti restano invariati."""
     if rows is None:
         conn.execute("""INSERT INTO extractions (document_id, status, error) VALUES (?, ?, ?)
                         ON CONFLICT(document_id) DO UPDATE SET status = excluded.status, error = excluded.error,

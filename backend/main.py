@@ -1,5 +1,10 @@
-"""Server locale: API sotto /api e interfaccia web (cartella frontend) sulla radice.
-Avvio: python -m uvicorn backend.main:app --port 8765"""
+"""Applicazione FastAPI: API REST sotto ``/api`` e interfaccia web statica sulla radice.
+
+Le operazioni di lunga durata (domande, riassunti, bozze, caricamenti) rispondono in streaming NDJSON, così
+l'interfaccia mostra l'avanzamento in tempo reale.
+
+Avvio manuale: ``python -m uvicorn backend.main:app --port 8765``
+"""
 import json
 import logging
 import os
@@ -22,20 +27,20 @@ log = logging.getLogger("law_prog")
 
 @asynccontextmanager
 async def lifespan(app):
-    """All'accensione del server prepara l'archivio e avvia il lavoro in background."""
+    """Gestisce il ciclo di vita dell'applicazione: inizializza l'archivio e avvia il worker in background."""
     db.init()
     jobs.start()
     yield
 
 
-app = FastAPI(title="Flawless Project", description="Assistente IA locale per studi legali", lifespan=lifespan)
+app = FastAPI(title="Veritas AI", description="Assistente IA locale per studi legali", lifespan=lifespan)
 api = APIRouter(prefix="/api")
 
 
 @app.middleware("http")
 async def no_cache(request, call_next):
-    """Chiede al browser di ricontrollare ogni volta le pagine dell'interfaccia."""
-    # Le pagine vengono sempre ricontrollate: dopo un aggiornamento il browser non usa script vecchi.
+    """Middleware che impone la rivalidazione delle risorse dell'interfaccia a ogni richiesta."""
+    # Disabilita la cache persistente: dopo un aggiornamento il browser non deve eseguire script obsoleti.
     response = await call_next(request)
     if not request.url.path.startswith("/api"):
         response.headers["Cache-Control"] = "no-cache"
@@ -43,10 +48,13 @@ async def no_cache(request, call_next):
 
 
 def ndjson(events):
-    """Trasmette gli eventi uno per riga (JSON). Gli errori diventano un evento, non una connessione interrotta."""
+    """Serializza un generatore di eventi in streaming NDJSON.
+
+    Le eccezioni sono convertite in un evento di errore anziché interrompere la connessione.
+    """
     def body():
         try:
-            with llm.interattiva():   # ricerca, lettura e risposta: il lavoro in background aspetta
+            with llm.interattiva():   # priorità interattiva: il worker in background resta sospeso
                 for event in events:
                     yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:
@@ -57,7 +65,7 @@ def ndjson(events):
 
 
 def _not_found(what):
-    """Risponde 404 con un messaggio in italiano."""
+    """Solleva un errore HTTP 404 con messaggio localizzato."""
     raise HTTPException(status_code=404, detail=f"{what} non trovato")
 
 
@@ -65,7 +73,7 @@ def _not_found(what):
 
 @api.get("/status")
 def status():
-    """Stato di Ollama, parametri di ricerca, estrazioni in coda e archivio normativo."""
+    """Restituisce lo stato del sistema: Ollama, parametri di ricerca, estrazioni in coda e archivio normativo."""
     return {**llm.status(), "top_k": config.TOP_K, "top_k_deep": config.TOP_K_DEEP, "estrazioni_in_coda": jobs.pending(),
             "normativa": {**normativa.conteggi(), "aggiornamento": normativa.avanzamento["attivo"]}}
 
@@ -76,7 +84,7 @@ class ModelIn(BaseModel):
 
 @api.post("/model")
 def set_model(body: ModelIn):
-    """Cambia il modello di testo, se è installato."""
+    """Imposta il modello di generazione, previa verifica che sia installato."""
     available = llm.status().get("models", [])
     if body.model not in available:
         raise HTTPException(400, f"Modello non installato: {body.model}")
@@ -94,7 +102,7 @@ class CaseIn(BaseModel):
 
 @api.get("/cases")
 def list_cases():
-    """I fascicoli con il numero di documenti, frammenti e conversazioni."""
+    """Elenca i fascicoli con il conteggio di documenti, frammenti e conversazioni."""
     with db.session() as conn:
         return db.rows(conn.execute("""
             SELECT c.*,
@@ -106,7 +114,7 @@ def list_cases():
 
 @api.post("/cases")
 def create_case(case: CaseIn):
-    """Crea un fascicolo vuoto. Il nome deve essere unico."""
+    """Crea un nuovo fascicolo; il nome deve essere univoco."""
     name = case.name.strip()
     if not name:
         raise HTTPException(400, "Il nome del fascicolo è obbligatorio")
@@ -119,7 +127,7 @@ def create_case(case: CaseIn):
 
 @api.put("/cases/{case_id}")
 def update_case(case_id: int, case: CaseIn):
-    """Modifica nome, cliente e note di un fascicolo."""
+    """Aggiorna nome, cliente e note di un fascicolo."""
     with db.session() as conn:
         cur = conn.execute("UPDATE cases SET name = ?, client = ?, notes = ? WHERE id = ?",
                            (case.name.strip(), case.client, case.notes, case_id))
@@ -130,12 +138,12 @@ def update_case(case_id: int, case: CaseIn):
 
 @api.delete("/cases/{case_id}")
 def delete_case(case_id: int):
-    """Elimina il fascicolo con documenti e conversazioni. I testi di legge stanno in altre tabelle e non vengono toccati."""
+    """Elimina il fascicolo con i relativi documenti e conversazioni; l'archivio normativo non è interessato."""
     with db.session() as conn:
         paths = [r["path"] for r in conn.execute("SELECT path FROM documents WHERE case_id = ?", (case_id,))]
         if not conn.execute("DELETE FROM cases WHERE id = ?", (case_id,)).rowcount:
             _not_found("Fascicolo")
-        # il programma lavora sempre dentro un fascicolo: se era l'ultimo ne riparte uno vuoto
+        # invariante: esiste sempre almeno un fascicolo; eliminato l'ultimo, ne viene creato uno vuoto
         if not conn.execute("SELECT 1 FROM cases LIMIT 1").fetchone():
             conn.execute("INSERT INTO cases (name) VALUES (?)", (db.DEFAULT_CASE,))
     for path in paths:
@@ -145,19 +153,19 @@ def delete_case(case_id: int):
 
 @api.get("/cases/{case_id}/elements")
 def case_elements(case_id: int):
-    """Parti, date, scadenze e importi del fascicolo."""
+    """Restituisce parti, date, scadenze e importi del fascicolo."""
     return elements.case_elements(case_id)
 
 
 @api.get("/cases/{case_id}/search")
 def search(case_id: int, q: str):
-    """Ricerca testuale nei documenti del fascicolo."""
+    """Esegue una ricerca testuale nei documenti del fascicolo."""
     return {"query": q, "documenti": elements.search(case_id, q)}
 
 
 @api.get("/cases/{case_id}/timings")
 def timings(case_id: int):
-    """Tempi di risposta di tutte le domande del fascicolo, dalla più vecchia."""
+    """Restituisce i tempi di risposta delle domande del fascicolo, in ordine cronologico."""
     with db.session() as conn:
         found = conn.execute("""
             SELECT m.meta, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id
@@ -169,7 +177,7 @@ def timings(case_id: int):
 
 @api.get("/cases/{case_id}/documents")
 def list_documents(case_id: int):
-    """I documenti del fascicolo con lo stato dell'estrazione."""
+    """Elenca i documenti del fascicolo con lo stato dell'estrazione."""
     with db.session() as conn:
         return db.rows(conn.execute("""
             SELECT d.id, d.filename, d.pages, d.chars, d.warning, d.created_at,
@@ -180,11 +188,11 @@ def list_documents(case_id: int):
 
 @api.post("/cases/{case_id}/documents")
 async def upload_document(case_id: int, file: UploadFile = File(...)):
-    """Carica un documento e trasmette l'avanzamento di lettura e indicizzazione."""
+    """Carica un documento, trasmettendo in streaming l'avanzamento di lettura e indicizzazione."""
     with db.session() as conn:
         if not conn.execute("SELECT 1 FROM cases WHERE id = ?", (case_id,)).fetchone():
             _not_found("Fascicolo")
-    # Il file va salvato subito: l'upload viene chiuso prima che la risposta in streaming finisca.
+    # Salvataggio immediato: il file caricato viene chiuso prima del termine della risposta in streaming.
     fd, temp_path = tempfile.mkstemp(suffix=Path(file.filename).suffix)
     with os.fdopen(fd, "wb") as out:
         out.write(await file.read())
@@ -193,7 +201,7 @@ async def upload_document(case_id: int, file: UploadFile = File(...)):
         try:
             for event in documents.ingest(case_id, file.filename, temp_path):
                 if event["type"] == "result":
-                    # parti, date, scadenze e importi in background (solo documenti brevi)
+                    # estrazione automatica dei dati chiave in background (solo documenti brevi)
                     event = {**event, "estrazione_avviata": jobs.automatica(event["document_id"])}
                 yield event
         finally:
@@ -203,7 +211,7 @@ async def upload_document(case_id: int, file: UploadFile = File(...)):
 
 @api.get("/documents/{document_id}")
 def get_document(document_id: int):
-    """Un documento con il testo pagina per pagina."""
+    """Restituisce un documento con il testo suddiviso per pagina."""
     with db.session() as conn:
         try:
             document = documents.get_document(conn, document_id)
@@ -216,7 +224,7 @@ def get_document(document_id: int):
 
 @api.delete("/documents/{document_id}")
 def delete_document(document_id: int):
-    """Elimina un documento dal fascicolo."""
+    """Rimuove un documento dal fascicolo."""
     with db.session() as conn:
         try:
             documents.delete_document(conn, document_id)
@@ -232,7 +240,7 @@ class AskIn(BaseModel):
     case_id: int
     conversation_id: int | None = None
     document_ids: list[int] | None = None
-    deep: bool = False   # ricerca approfondita: più brani, risposta più completa ma più lenta
+    deep: bool = False   # ricerca approfondita: più brani nel contesto, risposta più completa a fronte di maggiore latenza
 
 
 class ChatIn(BaseModel):
@@ -243,13 +251,13 @@ class ChatIn(BaseModel):
 
 @api.post("/ask")
 def ask(body: AskIn):
-    """Domanda sui documenti del fascicolo."""
+    """Risponde a una domanda sui documenti del fascicolo (modalità Documenti)."""
     return ndjson(rag.ask(body.question, body.case_id, body.conversation_id, body.document_ids, body.deep))
 
 
 @api.post("/chat")
 def chat(body: ChatIn):
-    """Domanda libera, senza documenti né normativa."""
+    """Risponde a una domanda in modalità Libera."""
     return ndjson(rag.chat(body.message, body.case_id, body.conversation_id))
 
 
@@ -260,24 +268,24 @@ class AskNormIn(BaseModel):
     case_id: int
     conversation_id: int | None = None
     deep: bool = False
-    atti: list[int] | None = None   # limita la ricerca ad alcuni atti (es. solo il codice civile)
+    atti: list[int] | None = None   # filtro opzionale sugli atti (ad es. solo il codice civile)
 
 
 @api.post("/ask-normativa")
 def ask_normativa(body: AskNormIn):
-    """Domanda sull'archivio normativo."""
+    """Risponde a una domanda sull'archivio normativo (modalità Normativa)."""
     return ndjson(rag.ask_normativa(body.question, body.case_id, body.conversation_id, body.deep, body.atti))
 
 
 @api.get("/normativa")
 def stato_normativa():
-    """Gli atti in archivio e lo stato dell'aggiornamento."""
+    """Elenca gli atti in archivio e lo stato dell'aggiornamento."""
     return normativa.stato()
 
 
 @api.post("/normativa/aggiorna")
 def aggiorna_normativa():
-    """Riscarica i testi dai siti ufficiali in background; poi riparte l'indicizzazione semantica."""
+    """Avvia in background il riscaricamento dei testi dalle fonti ufficiali, seguito dalla reindicizzazione semantica."""
     if normativa.avanzamento["attivo"]:
         raise HTTPException(409, "Aggiornamento già in corso")
 
@@ -294,7 +302,7 @@ def aggiorna_normativa():
 
 @api.get("/normativa/norme/{norma_id}")
 def norma(norma_id: int):
-    """Il testo di un articolo con i riferimenti a quello precedente e successivo."""
+    """Restituisce il testo di un articolo con i riferimenti all'articolo precedente e successivo."""
     trovata = normativa.scheda(norma_id)
     if not trovata:
         _not_found("Articolo")
@@ -303,13 +311,13 @@ def norma(norma_id: int):
 
 @api.get("/normativa/cerca")
 def cerca_normativa(q: str, k: int = 12):
-    """Cerca negli articoli di legge, restituendo al massimo 30 risultati."""
+    """Esegue una ricerca negli articoli di legge (massimo 30 risultati)."""
     return {"query": q, "risultati": normativa.cerca(q, k=min(k, 30))}
 
 
 @api.get("/cases/{case_id}/conversations")
 def list_conversations(case_id: int):
-    """Le conversazioni del fascicolo, dalla più recente."""
+    """Elenca le conversazioni del fascicolo, dalla più recente."""
     with db.session() as conn:
         conversations = db.rows(conn.execute("""
             SELECT c.id, c.kind, c.title, c.created_at,
@@ -327,7 +335,7 @@ def list_conversations(case_id: int):
 
 @api.get("/conversations/{conversation_id}")
 def get_conversation(conversation_id: int):
-    """Una conversazione con tutti i messaggi."""
+    """Restituisce una conversazione completa di tutti i messaggi."""
     with db.session() as conn:
         conversation = db.one(conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)))
         if not conversation:
@@ -338,7 +346,7 @@ def get_conversation(conversation_id: int):
 
 @api.delete("/conversations/{conversation_id}")
 def delete_conversation(conversation_id: int):
-    """Elimina una conversazione."""
+    """Rimuove una conversazione."""
     with db.session() as conn:
         if not conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount:
             _not_found("Conversazione")
@@ -366,13 +374,13 @@ class CompareIn(BaseModel):
 
 @api.post("/summarize")
 def summarize(body: DocumentIn):
-    """Riassunto di un documento."""
+    """Genera in streaming il riassunto di un documento."""
     return ndjson(features.summarize(body.document_id))
 
 
 @api.post("/documents/{document_id}/extraction")
 def start_extraction(document_id: int):
-    """Mette in coda l'estrazione: gira in background e lascia sempre passare le domande."""
+    """Accoda l'estrazione dei dati chiave, eseguita in background con priorità inferiore alle domande."""
     with db.session() as conn:
         if not conn.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone():
             _not_found("Documento")
@@ -384,7 +392,7 @@ def start_extraction(document_id: int):
 
 @api.get("/documents/{document_id}/extraction")
 def get_extraction(document_id: int):
-    """I dati estratti da un documento."""
+    """Restituisce i dati chiave estratti da un documento."""
     with db.session() as conn:
         found = db.one(conn.execute("SELECT * FROM extractions WHERE document_id = ?", (document_id,)))
     if not found:
@@ -394,13 +402,13 @@ def get_extraction(document_id: int):
 
 @api.post("/draft")
 def draft(body: DraftIn):
-    """Scrive una bozza."""
+    """Genera in streaming una bozza di atto o lettera."""
     return ndjson(features.draft(body.doc_type, body.instructions, body.case_id, body.template_id, body.use_case_docs))
 
 
 @api.post("/compare")
 def compare(body: CompareIn):
-    """Differenze tra due documenti."""
+    """Calcola le differenze tra due documenti."""
     try:
         return features.compare(body.document_a, body.document_b)
     except documents.DocumentError as exc:
@@ -409,7 +417,7 @@ def compare(body: CompareIn):
 
 @api.post("/compare/analyze")
 def analyze_comparison(body: CompareIn):
-    """Commento del modello alle differenze tra due documenti."""
+    """Genera in streaming il commento del modello sulle differenze tra due documenti."""
     return ndjson(features.analyze_comparison(body.document_a, body.document_b))
 
 
@@ -424,13 +432,13 @@ class AnteprimaIn(BaseModel):
 
 @api.post("/export/anteprima")
 def export_anteprima(body: AnteprimaIn):
-    """La bozza impaginata come nel file Word, per mostrarla nella pagina."""
+    """Restituisce l'anteprima HTML della bozza, impaginata come il file Word."""
     return {"html": export.to_html(body.text)}
 
 
 @api.post("/export/docx")
 def export_docx(body: ExportIn):
-    """Scarica un testo in formato Word."""
+    """Esporta un testo in formato Word."""
     name = re.sub(r'[\\/:*?"<>|]+', " ", body.title).strip() or "documento"
     return Response(
         export.to_docx(body.text),
@@ -448,14 +456,14 @@ class TemplateIn(BaseModel):
 
 @api.get("/templates")
 def list_templates():
-    """I modelli dello studio, condivisi tra tutti i fascicoli."""
+    """Elenca i modelli dello studio, condivisi tra tutti i fascicoli."""
     with db.session() as conn:
         return db.rows(conn.execute("SELECT * FROM templates ORDER BY name COLLATE NOCASE"))
 
 
 @api.post("/templates")
 def create_template(template: TemplateIn):
-    """Crea un modello. Il nome deve essere unico."""
+    """Crea un modello; il nome deve essere univoco."""
     with db.session() as conn:
         if conn.execute("SELECT 1 FROM templates WHERE name = ?", (template.name.strip(),)).fetchone():
             raise HTTPException(409, f"Esiste già un modello chiamato «{template.name}»")
@@ -465,7 +473,7 @@ def create_template(template: TemplateIn):
 
 @api.put("/templates/{template_id}")
 def update_template(template_id: int, template: TemplateIn):
-    """Modifica nome e testo di un modello."""
+    """Aggiorna nome e testo di un modello."""
     with db.session() as conn:
         cur = conn.execute("UPDATE templates SET name = ?, body = ? WHERE id = ?",
                            (template.name.strip(), template.body, template_id))
@@ -475,7 +483,7 @@ def update_template(template_id: int, template: TemplateIn):
 
 
 def _modello(template_id):
-    """Il modello richiesto; se non esiste risponde 404."""
+    """Restituisce il modello richiesto; risponde 404 se non esiste."""
     with db.session() as conn:
         trovato = db.one(conn.execute("SELECT * FROM templates WHERE id = ?", (template_id,)))
     if not trovato:
@@ -495,7 +503,7 @@ class CompilaIn(BaseModel):
 
 
 def _scaricabile(contenuto, tipo, nome, estensione):
-    """Risposta HTTP che il browser salva come file, con un nome privo di caratteri non validi."""
+    """Costruisce una risposta HTTP da scaricare come file, con nome ripulito dai caratteri non validi."""
     nome = re.sub(r'[\\/:*?"<>|]+', " ", nome).strip() or "documento"
     return Response(contenuto, media_type=tipo,
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(nome)}.{estensione}"})
@@ -503,27 +511,27 @@ def _scaricabile(contenuto, tipo, nome, estensione):
 
 @api.get("/templates/{template_id}/campi")
 def campi_modello(template_id: int):
-    """I campi da compilare di un modello."""
+    """Elenca i campi compilabili di un modello."""
     modello = _modello(template_id)
     return {"campi": modelli.campi(modello["body"])}
 
 
 @api.post("/templates/{template_id}/anteprima")
 def anteprima_modello(template_id: int, body: ValoriIn):
-    """Anteprima HTML del modello con i valori inseriti."""
+    """Restituisce l'anteprima HTML del modello con i valori inseriti."""
     return {"html": modelli.anteprima(_modello(template_id)["body"], body.valori)}
 
 
 @api.post("/templates/{template_id}/pdf")
 def pdf_modello(template_id: int, body: ValoriIn):
-    """Scarica il modello come PDF compilabile."""
+    """Esporta il modello come PDF compilabile."""
     modello = _modello(template_id)
     return _scaricabile(modelli.pdf(modello["body"], body.valori, modello["name"]), "application/pdf", modello["name"], "pdf")
 
 
 @api.post("/templates/{template_id}/docx")
 def docx_modello(template_id: int, body: ValoriIn):
-    """Scarica il modello compilato in formato Word."""
+    """Esporta il modello compilato in formato Word."""
     modello = _modello(template_id)
     return _scaricabile(modelli.docx(modello["body"], body.valori),
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document", modello["name"], "docx")
@@ -531,7 +539,7 @@ def docx_modello(template_id: int, body: ValoriIn):
 
 @api.post("/templates/{template_id}/compila")
 def compila_modello(template_id: int, body: CompilaIn):
-    """Compila con il modello linguistico i campi di un modello dello studio."""
+    """Compila tramite il modello linguistico i campi di un modello dello studio."""
     modello = _modello(template_id)
     return ndjson(modelli.compila_ia(modello["body"], modello["name"], body.instructions, body.case_id,
                                      body.use_case_docs, body.valori))
@@ -539,7 +547,7 @@ def compila_modello(template_id: int, body: CompilaIn):
 
 @api.delete("/templates/{template_id}")
 def delete_template(template_id: int):
-    """Elimina un modello dello studio."""
+    """Rimuove un modello dello studio."""
     with db.session() as conn:
         if not conn.execute("DELETE FROM templates WHERE id = ?", (template_id,)).rowcount:
             _not_found("Modello")
@@ -547,5 +555,5 @@ def delete_template(template_id: int):
 
 
 app.include_router(api)
-# Le pagine dell'interfaccia: montate per ultime, così non coprono le rotte /api.
+# Interfaccia statica: montata per ultima affinché non intercetti le rotte /api.
 app.mount("/", StaticFiles(directory=config.FRONTEND_DIR, html=True), name="frontend")

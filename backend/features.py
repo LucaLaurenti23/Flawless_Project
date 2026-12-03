@@ -1,4 +1,9 @@
-"""Riassunto, estrazione di dati chiave, bozze da modello e confronto tra versioni."""
+"""Strumenti di analisi documentale.
+
+Implementa le funzionalità operative sui documenti del fascicolo: riassunto strutturato (con strategia
+map-reduce per i testi lunghi), estrazione dei dati chiave con verifica anti-allucinazione, redazione di bozze
+da modello e confronto tra versioni di un documento.
+"""
 import difflib
 import json
 import re
@@ -12,18 +17,18 @@ LEGAL_SYSTEM = ("Sei un assistente per uno studio legale italiano. Scrivi in ita
 
 
 def _documento(testo):
-    """Testo di un documento per il prompt: recintato e con gli eventuali passaggi sospetti segnalati."""
+    """Prepara il testo di un documento per il prompt: delimitato e con gli eventuali passaggi sospetti segnalati."""
     return sicurezza.recinta(sicurezza.marca(testo))
 
 
 def _load(document_id):
-    """Il documento richiesto; se non esiste solleva DocumentError."""
+    """Restituisce il documento richiesto; solleva ``DocumentError`` se non esiste."""
     with db.session() as conn:
         return get_document(conn, document_id)
 
 
 def _require_text(document, text):
-    """Interrompe con un messaggio chiaro se il documento non ha testo leggibile."""
+    """Solleva un errore esplicito se il documento non contiene testo leggibile."""
     if not text.replace("[Pagina", "").strip():
         raise ValueError(f"{document['filename']} non contiene testo leggibile (forse è una scansione senza OCR).")
 
@@ -44,7 +49,10 @@ norme o sentenze che il documento non menziona espressamente."""
 
 
 def summarize(document_id):
-    """Riassunto strutturato di un documento, trasmesso a eventi. I documenti lunghi si riassumono a sezioni."""
+    """Genera il riassunto strutturato di un documento, emettendo eventi in streaming.
+
+    I documenti che superano ``SECTION_CHARS`` sono elaborati per sezioni (map-reduce).
+    """
     document = _load(document_id)
     text = full_text(document["path"])
     _require_text(document, text)
@@ -53,7 +61,7 @@ def summarize(document_id):
     if len(sections) == 1:
         material = f"Documento: {document['filename']}\n\n{text}"
     else:
-        # Documento lungo: prima si riassume ogni sezione, poi si fondono i riassunti parziali.
+        # Fase map: riassunto di ciascuna sezione; fase reduce: sintesi dei riassunti parziali.
         partials = []
         for i, section in enumerate(sections, start=1):
             yield {"type": "status", "text": f"Lettura sezione {i} di {len(sections)}…"}
@@ -90,7 +98,7 @@ def summarize(document_id):
 # --- Estrazione di dati chiave -----------------------------------------------
 
 def _items(*fields):
-    """Schema JSON di un elenco di oggetti con questi campi di testo più la pagina."""
+    """Costruisce lo schema JSON di un elenco di oggetti con i campi testuali indicati e il numero di pagina."""
     fields = [*fields, "pagina"]
     return {"type": "array", "items": {
         "type": "object",
@@ -124,7 +132,7 @@ EXTRACT_PROMPT = """Estrai dal documento legale i dati richiesti e rispondi solo
 Per "pagina" usa il numero del marcatore [Pagina N] più vicino precedente, oppure stringa vuota.
 Riporta i valori esattamente come scritti nel testo. Non inventare nulla: se un dato manca, lascia vuoto o lista vuota."""
 
-# (chiave nel JSON, etichetta, campo valore, campo dettaglio)
+# Struttura di ogni voce: (chiave JSON, etichetta, campo valore, campo dettaglio)
 EXTRACT_ROWS = [
     ("parti", "Parte", "nome", "ruolo"),
     ("date", "Data", "data", "descrizione"),
@@ -134,12 +142,15 @@ EXTRACT_ROWS = [
 
 
 def _normalize(text):
-    """Testo minuscolo con spazi uniformi, per confrontare due scritture dello stesso dato."""
+    """Normalizza il testo (minuscolo, spazi uniformi) per confrontare grafie diverse dello stesso dato."""
     return re.sub(r"\s+", " ", str(text)).strip().lower()
 
 
 def extract(document_id):
-    """Estrae i dati chiave sezione per sezione. Un dato che non compare alla lettera nel testo resta "da verificare"."""
+    """Estrae i dati chiave sezione per sezione.
+
+    Ogni valore che non trova riscontro letterale nel testo viene marcato come "da verificare".
+    """
     document = _load(document_id)
     text = full_text(document["path"])
     _require_text(document, text)
@@ -165,7 +176,7 @@ def extract(document_id):
                 if item and item not in merged[key]:
                     merged[key].append(item)
 
-    # Controllo anti-invenzione: il valore estratto compare davvero nel documento?
+    # Verifica anti-allucinazione: il valore estratto deve comparire effettivamente nel documento.
     haystack = _normalize(text)
 
     def found(value):
@@ -191,7 +202,7 @@ def extract(document_id):
             result_rows.append({"categoria": label, "valore": value, "dettaglio": item.get(detail_field, ""),
                                 "pagina": page_number(item), "nel_testo": found(value)})
 
-    # Salvati: alimentano gli elementi del fascicolo e lo scadenzario.
+    # Persistenza: i dati alimentano gli elementi del fascicolo e lo scadenzario.
     with db.session() as conn:
         db.save_extraction(conn, document_id, "fatto", result_rows)
     yield {"type": "result", "rows": result_rows, "data": merged}
@@ -204,7 +215,7 @@ MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", 
 
 
 def _data_italiana(giorno):
-    """Una data in forma estesa, per esempio 5 marzo 2026."""
+    """Formatta una data in forma estesa (ad esempio "5 marzo 2026")."""
     return f"{giorno.day} {MESI[giorno.month - 1]} {giorno.year}"
 
 
@@ -212,14 +223,14 @@ DRAFT_SYSTEM = ("Sei un avvocato italiano esperto nella redazione di atti e lett
                 "Scrivi in italiano giuridico formale, chiaro e corretto.\n\n" + sicurezza.REGOLE)
 
 
-# Il modello a volte aggiunge in coda "Note operative": ripetono le sue istruzioni e finirebbero nel documento.
+# Il modello talvolta accoda "Note operative" che ripetono le istruzioni ricevute: vanno escluse dal documento.
 RE_NOTE_FINALI = re.compile(r"\s*\**\s*(?:note?\s+(?:operativ\w+|per\s+l.avvocato|di\s+redazione|alla\s+bozza)|commenti?)\b", re.IGNORECASE)
-# Rimando numerato a una fonte, come " [1]".
+# Riferimento numerato a una fonte, ad esempio " [1]".
 RE_RIMANDO = re.compile(r"\s*\[\d{1,2}\]")
 
 
 def _solo_bozza(flusso):
-    """Il testo della bozza riga per riga, senza i rimandi [1] agli estratti e fermandosi alle note del modello."""
+    """Ripulisce la bozza riga per riga: rimuove i riferimenti [1] agli estratti e tronca alle note del modello."""
     resto = ""
     try:
         for token in flusso:
@@ -236,7 +247,7 @@ def _solo_bozza(flusso):
 
 
 def _avvisi_bozza(testo, dati, destinatario):
-    """Gli avvisi per l'avvocato: destinatario assente dalla bozza, riferimenti o cifre non presenti nei dati forniti."""
+    """Compone gli avvisi per l'utente: destinatario assente dalla bozza, riferimenti o cifre non presenti nei dati forniti."""
     avvisi = []
     testa = re.split(r"\bOggetto\b", testo, maxsplit=1, flags=re.IGNORECASE)[0][:600].lower()
     nome = re.sub(r"^(?:Sig\.ra|Sig\.|Dott\.ssa|Dott\.|Avv\.|Spett\.le)\s+", "", destinatario).split(" ")[0].lower()
@@ -249,7 +260,7 @@ def _avvisi_bozza(testo, dati, destinatario):
 
 
 def draft(doc_type, instructions, case_id, template_id=None, use_case_docs=False):
-    """Scrive una bozza dalle istruzioni, da un modello dello studio o dai documenti del fascicolo, trasmessa a eventi."""
+    """Redige una bozza a partire da istruzioni, da un modello dello studio o dai documenti del fascicolo, in streaming."""
     if sicurezza.rileva(f"{doc_type} {instructions}"):
         raise ValueError(sicurezza.RIFIUTO)
     parts, dati = [], [doc_type, instructions, _data_italiana(date.today())]
@@ -266,7 +277,7 @@ def draft(doc_type, instructions, case_id, template_id=None, use_case_docs=False
             f"--- MODELLO: {template['name']} ---\n{template['body']}\n--- FINE MODELLO ---"
         )
     parts.append(f"Tipo di documento da redigere: {doc_type or 'come da modello'}")
-    # senza la data di oggi il modello ne inventa una
+    # la data corrente è fornita esplicitamente per evitare che il modello ne generi una arbitraria
     parts.append(f"Data di oggi: {_data_italiana(date.today())}. Usala come data del documento, salvo diversa indicazione.")
     parts.append(f"Istruzioni e dati forniti dall'avvocato:\n{instructions}")
     if destinatario:
@@ -311,18 +322,18 @@ def draft(doc_type, instructions, case_id, template_id=None, use_case_docs=False
 # --- Confronto tra due versioni -------------------------------------------------
 
 def _paragraphs(document):
-    """I paragrafi del documento come coppie (pagina, testo), senza numeri di pagina e intestazioni brevissime."""
+    """Restituisce i paragrafi come coppie ``(pagina, testo)``, esclusi numeri di pagina e intestazioni minime."""
     out = []
     for page, paragraphs in extract_pages(document["path"]):
         for p in paragraphs:
-            # Numeri di pagina e intestazioni brevissime generano solo rumore nel confronto.
+            # Numeri di pagina e intestazioni minime introducono solo rumore nel confronto.
             if len(p) > 3 and not p.isdigit():
                 out.append((page, re.sub(r"\s+", " ", p).strip()))
     return out
 
 
 def _word_diff(old, new):
-    """Le differenze parola per parola tra due paragrafi: elenco di [equal|delete|insert, testo]."""
+    """Calcola le differenze parola per parola tra due paragrafi, come elenco di ``[equal|delete|insert, testo]``."""
     a, b = old.split(" "), new.split(" ")
     segments = []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
@@ -336,7 +347,10 @@ def _word_diff(old, new):
 
 
 def compare(document_a, document_b):
-    """Confronta due documenti paragrafo per paragrafo: blocchi di differenze e statistiche. Non usa il modello."""
+    """Confronta due documenti paragrafo per paragrafo, restituendo blocchi di differenze e statistiche.
+
+    Il confronto è interamente deterministico e non coinvolge il modello.
+    """
     a_doc, b_doc = _load(document_a), _load(document_b)
     a, b = _paragraphs(a_doc), _paragraphs(b_doc)
     matcher = difflib.SequenceMatcher(None, [t for _, t in a], [t for _, t in b], autojunk=False)
@@ -364,7 +378,7 @@ def compare(document_a, document_b):
         else:
             old, new = a[i1:i2], b[j1:j2]
             for (page_a, old_text), (page_b, new_text) in zip(old, new):
-                # Paragrafi troppo diversi: meglio mostrarli come rimosso + aggiunto che come modifica.
+                # Paragrafi troppo dissimili: più leggibili come rimozione e aggiunta che come modifica.
                 if difflib.SequenceMatcher(None, old_text, new_text).quick_ratio() < 0.4:
                     removed((page_a, old_text))
                     added((page_b, new_text))
@@ -384,7 +398,7 @@ MAX_CHANGES_CHARS = 14000
 
 
 def _describe_changes(result):
-    """Le differenze in forma di testo per il modello, con il limite di lunghezza e l'indicazione se è stato applicato."""
+    """Serializza le differenze in testo per il modello, applicando il limite di lunghezza e segnalando se è intervenuto."""
     lines = []
     for block in result["blocks"]:
         if block["op"] == "delete":
@@ -401,7 +415,7 @@ def _describe_changes(result):
 
 
 def analyze_comparison(document_a, document_b):
-    """Commento del modello alle differenze sostanziali tra due versioni di un documento, trasmesso a eventi."""
+    """Genera, in streaming, il commento del modello sulle differenze sostanziali tra due versioni di un documento."""
     yield {"type": "status", "text": "Confronto dei testi…"}
     result = compare(document_a, document_b)
     changes, truncated = _describe_changes(result)

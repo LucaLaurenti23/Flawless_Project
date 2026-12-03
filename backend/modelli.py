@@ -1,9 +1,11 @@
-"""Modelli dello studio come moduli da compilare.
+"""Modelli dello studio come moduli compilabili.
 
-Un modello è un testo con segnaposto {{nome}}: ogni segnaposto è un campo del modulo. I campi si
-compilano a mano o con l'IA (che compila solo i campi: testo e impaginazione del modello restano quelli
-dello studio). Il risultato si scarica in Word o come PDF compilabile: i campi brevi sono campi PDF dentro
-le frasi, quelli lunghi (premesse, descrizioni...) riquadri su più righe; si modificano con qualsiasi lettore PDF."""
+Un modello è un testo con segnaposto ``{{nome}}``, ciascuno dei quali corrisponde a un campo del modulo. I campi
+possono essere compilati manualmente o dall'IA, che interviene esclusivamente sui campi: testo e impaginazione
+restano quelli definiti dallo studio. Il risultato è esportabile in Word o come PDF compilabile, in cui i campi
+brevi sono inseriti nelle frasi e quelli lunghi (premesse, descrizioni) occupano riquadri multiriga,
+modificabili con qualsiasi lettore PDF.
+"""
 import html
 import io
 import json
@@ -14,12 +16,12 @@ import pymupdf
 
 from . import controlli, export, llm, rag, sicurezza
 
-# Campo di un modello: "{{nome cliente}}". Cattura il nome.
+# Segnaposto di un campo ("{{nome cliente}}"); il gruppo cattura il nome.
 RE_CAMPO = re.compile(r"\{\{\s*([\w ]+?)\s*\}\}")
 LUNGHI = ("corpo", "descrizione", "testo", "premess", "fatti", "motiv", "richiest", "obbligazion", "note", "conclusion")
 DATE = ("data",)
-# Nome del campo che indica la data dell'atto: "data", "data_lettera", "data della lettera".
-RE_DATA_DOCUMENTO = re.compile(r"^data(?:[ _](?:della[ _])?(?:lettera|documento|atto|odierna))?$", re.IGNORECASE)   # l'unica che può essere oggi
+# Nomi di campo che indicano la data dell'atto ("data", "data_lettera", "data della lettera").
+RE_DATA_DOCUMENTO = re.compile(r"^data(?:[ _](?:della[ _])?(?:lettera|documento|atto|odierna))?$", re.IGNORECASE)   # unico campo precompilabile con la data corrente
 IMPORTI = ("importo", "somma", "canone", "euro", "compenso", "corrispettivo")
 NBSP = " "
 MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre",
@@ -27,13 +29,13 @@ MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", 
 
 
 def oggi():
-    """La data di oggi in forma estesa."""
+    """Restituisce la data corrente in forma estesa."""
     d = date.today()
     return f"{d.day} {MESI[d.month - 1]} {d.year}"
 
 
 def _tipo(nome):
-    """Il tipo di campo dedotto dal nome: lungo, data, importo o breve."""
+    """Deduce il tipo di campo dal nome: lungo, data, importo o breve."""
     n = nome.lower()
     if any(k in n for k in LUNGHI):
         return "lungo"
@@ -45,7 +47,7 @@ def _tipo(nome):
 
 
 def campi(corpo):
-    """I campi di un modello, nell'ordine in cui compaiono: [{nome, etichetta, tipo, predefinito}]."""
+    """Elenca i campi del modello in ordine di apparizione, come ``[{nome, etichetta, tipo, predefinito}]``."""
     visti = {}
     for m in RE_CAMPO.finditer(corpo):
         nome = m.group(1).strip()
@@ -57,12 +59,12 @@ def campi(corpo):
 
 
 def _etichetta(nome):
-    """Il nome del campo da mostrare all'utente."""
+    """Restituisce l'etichetta del campo da mostrare all'utente."""
     return nome.replace("_", " ")
 
 
 def compila_testo(corpo, valori):
-    """Testo del modello con i valori; i campi vuoti diventano [DA COMPLETARE: ...] (evidenziati in Word e anteprima)."""
+    """Sostituisce i valori nel modello; i campi vuoti diventano ``[DA COMPLETARE: ...]``, evidenziati in Word e anteprima."""
     def sostituisci(m):
         valore = (valori.get(m.group(1).strip()) or "").strip()
         return valore if valore else f"[DA COMPLETARE: {_etichetta(m.group(1).strip())}]"
@@ -70,19 +72,19 @@ def compila_testo(corpo, valori):
 
 
 def anteprima(corpo, valori):
-    """Il modello compilato in HTML."""
+    """Restituisce il modello compilato in HTML."""
     return export.to_html(compila_testo(corpo, valori))
 
 
 def docx(corpo, valori):
-    """Il modello compilato in formato Word."""
+    """Restituisce il modello compilato in formato Word."""
     return export.to_docx(compila_testo(corpo, valori))
 
 
 # --- Compilazione con l'IA --------------------------------------------------------
 
 def compila_ia(corpo, nome_modello, istruzioni, case_id, use_case_docs=False, valori=None):
-    """L'IA compila solo i campi del modello, a partire dalle istruzioni (e dai documenti del fascicolo)."""
+    """Compila con l'IA i soli campi del modello, sulla base delle istruzioni ed eventualmente dei documenti del fascicolo."""
     if sicurezza.rileva(istruzioni):
         raise ValueError(sicurezza.RIFIUTO)
     elenco = campi(corpo)
@@ -125,7 +127,7 @@ def compila_ia(corpo, nome_modello, istruzioni, case_id, use_case_docs=False, va
         proposti = json.loads(risposta)
     except json.JSONDecodeError:
         proposti = {}
-    # Il modello a volte riempie un campo con un dato che nessuno gli ha dato (es. la data di oggi come scadenza): si lascia vuoto.
+    # Valori non supportati dalle fonti (ad es. la data odierna usata come scadenza) vengono scartati e il campo resta vuoto.
     fonte = "\n".join([istruzioni, contesto, *gia.values()])
     scartati = []
     for c in elenco:
@@ -141,7 +143,7 @@ def compila_ia(corpo, nome_modello, istruzioni, case_id, use_case_docs=False, va
 
 
 def _contesti(corpo):
-    """Per ogni campo, la riga del modello in cui compare la prima volta."""
+    """Associa a ogni campo la riga del modello in cui compare per la prima volta."""
     contesti = {}
     for riga in corpo.split("\n"):
         for m in RE_CAMPO.finditer(riga):
@@ -150,8 +152,11 @@ def _contesti(corpo):
 
 
 def _adatta(valore, corpo, nome):
-    """Ripulisce un valore proposto dall'IA perché si incastri nella frase del modello: niente parola iniziale
-    già scritta prima del campo («Avv. Avv. Laura Verdi») e niente punteggiatura doppia («;;»)."""
+    """Adatta un valore proposto dall'IA al contesto della frase del modello.
+
+    Rimuove la parola iniziale già presente prima del campo («Avv. Avv. Laura Verdi») e la punteggiatura
+    duplicata («;;»).
+    """
     valore = valore.strip()
     m = re.search(r"(\S+)\s*\{\{\s*" + re.escape(nome) + r"\s*\}\}(.?)", corpo)
     if not m or not valore:
@@ -159,7 +164,7 @@ def _adatta(valore, corpo, nome):
     prima, dopo = m.group(1), m.group(2)
     if valore.lower().startswith(prima.lower() + " "):
         valore = valore[len(prima):].strip()
-    sigla = re.search(r"(?:\b\w\.){2,}$", valore)   # "S.r.l." tiene il suo punto
+    sigla = re.search(r"(?:\b\w\.){2,}$", valore)   # le sigle ("S.r.l.") conservano il punto finale
     if dopo and dopo in ".,;:" and valore[-1:] in ".,;:" and not (sigla and dopo != "."):
         valore = valore[:-1].rstrip()
     return valore
@@ -168,7 +173,7 @@ def _adatta(valore, corpo, nome):
 # --- PDF compilabile ----------------------------------------------------------------
 
 A4 = pymupdf.paper_rect("a4")
-MARGINE = 72  # 2,5 cm
+MARGINE = 72  # punti tipografici, pari a 2,5 cm
 CSS_PDF = """
 body { margin: 0; }
 * { font-family: Times; font-size: 12pt; line-height: 1.35; color: #161616; }
@@ -185,12 +190,12 @@ p { margin: 0 0 10pt 0; text-align: justify; }
 .riquadro { color: white; }
 """
 GRASSETTO = {"invio", "oggetto", "titolo"}
-COLORE_VUOTO = (1, 0.95, 0.70)      # campo da compilare: giallo, come nell'anteprima
-COLORE_RIGA = (0.62, 0.62, 0.62)    # campo compilato: trasparente con una sottile sottolineatura, come su un modulo
+COLORE_VUOTO = (1, 0.95, 0.70)      # campo da compilare: evidenziato in giallo, coerente con l'anteprima
+COLORE_RIGA = (0.62, 0.62, 0.62)    # campo compilato: trasparente con sottile sottolineatura, come su un modulo cartaceo
 
 
 def _righe_modello(corpo, valori):
-    """Coppie (riga del modello, riga compilata) delle righe non vuote, per riconoscere la struttura."""
+    """Restituisce le coppie ``(riga del modello, riga compilata)`` delle righe non vuote, per l'analisi strutturale."""
     coppie = []
     for riga in corpo.replace("\r", "").split("\n"):
         if riga.strip():
@@ -199,9 +204,9 @@ def _righe_modello(corpo, valori):
 
 
 def pdf(corpo, valori, titolo="Modulo"):
-    """PDF A4 impaginato come il Word, con i campi del modello compilabili."""
-    # la struttura (data, destinatario, oggetto...) si riconosce sul testo compilato; ogni riga riconosciuta
-    # si ricollega poi alla riga del modello da cui viene, che è nello stesso ordine
+    """Genera un PDF A4 impaginato come il Word, con i campi del modello compilabili."""
+    # la struttura (data, destinatario, oggetto...) è riconosciuta sul testo compilato; ogni riga viene poi
+    # ricondotta alla riga di origine del modello, che mantiene lo stesso ordine
     struttura = export.struttura(_testo_con_blocchi(corpo, valori))
     modello_iter = iter(m for m, _ in _righe_modello(corpo, valori))
     area = A4 + (MARGINE, MARGINE, -MARGINE, -MARGINE)
@@ -214,19 +219,19 @@ def pdf(corpo, valori, titolo="Modulo"):
         return nome if contatore[nome] == 1 else f"{nome}_{contatore[nome]}"
 
     def riga_html(riga_modello, tipo):
-        """Testo statico + segnaposto: campi brevi dentro la frase; con un campo lungo, tutta la riga è un riquadro."""
+        """Impagina una riga mista: i campi brevi restano nella frase; in presenza di un campo lungo l'intera riga diventa un riquadro."""
         if any(_tipo(m.group(1).strip()) == "lungo" for m in RE_CAMPO.finditer(riga_modello)):
             ident = f"r{len(widget)}"
             testo = compila_testo(riga_modello, valori)
             vuoto = "[DA COMPLETARE" in testo
             rientro = 12 if tipo == "elenco" else 0
-            righe = _a_capo(testo, area.width - rientro - 6, tipo in GRASSETTO) + ([""] if vuoto else [])   # spazio per scrivere
-            # il riquadro contiene tutta la frase (anche eventuali campi brevi): prende il nome del campo lungo
+            righe = _a_capo(testo, area.width - rientro - 6, tipo in GRASSETTO) + ([""] if vuoto else [])   # riga vuota riservata alla compilazione
+            # il riquadro include l'intera frase (compresi eventuali campi brevi) e assume il nome del campo lungo
             lungo = next(m.group(1).strip() for m in RE_CAMPO.finditer(riga_modello) if _tipo(m.group(1).strip()) == "lungo")
             widget.append({"id": ident, "nome": nome_unico(lungo),
                            "valore": "\n".join(righe).rstrip(), "multilinea": True, "vuoto": vuoto,
                            "grassetto": tipo in GRASSETTO, "righe": len(righe), "rientro": rientro})
-            # la stessa altezza di righe, invisibile, riserva il posto del riquadro nell'impaginazione
+            # testo invisibile di pari altezza che riserva lo spazio del riquadro nell'impaginazione
             return f'<span id="{ident}" class="riquadro">' + "<br>".join(html.escape(r) or NBSP for r in righe) + "</span>"
         pezzi, pos = [], 0
         for m in RE_CAMPO.finditer(riga_modello):
@@ -234,8 +239,8 @@ def pdf(corpo, valori, titolo="Modulo"):
             nome = m.group(1).strip()
             valore = (valori.get(nome) or "").strip()
             ident = f"s{len(widget)}"
-            # lo spazio riservato è il valore stesso (invisibile; lo mostra il campo) o una riga vuota;
-            # i due spazi in più compensano il margine interno del campo, che altrimenti taglierebbe le ultime lettere
+            # lo spazio è riservato dal valore stesso (invisibile, poiché mostrato dal campo) o da una riga vuota;
+            # i due spazi aggiuntivi compensano il padding interno del campo, che altrimenti troncherebbe le ultime lettere
             riserva = (valore.replace(" ", NBSP) if valore else NBSP * 26) + NBSP
             widget.append({"id": ident, "nome": nome_unico(nome), "valore": valore, "multilinea": False,
                            "vuoto": not valore, "grassetto": tipo in GRASSETTO,
@@ -254,14 +259,14 @@ def pdf(corpo, valori, titolo="Modulo"):
         else:
             parti_html.append(f'<p class="b-{tipo}">' + "<br>".join(riga_html(r, tipo) for r in righe_modello) + "</p>")
 
-    # impaginazione con Story, pagina per pagina, registrando dove finiscono i campi
+    # impaginazione tramite Story, pagina per pagina, con registrazione della posizione dei campi
     story = pymupdf.Story(html="".join(parti_html), user_css=CSS_PDF)
     posizioni = {}
     flusso = io.BytesIO()
     writer = pymupdf.DocumentWriter(flusso)
     pagina, altro = 0, True
 
-    def registra(p):   # chiamata da Story durante element_positions, per la pagina corrente
+    def registra(p):   # callback invocata da Story in element_positions per la pagina corrente
         if p.id:
             posizioni.setdefault(p.id, []).append((pagina, pymupdf.Rect(p.rect)))
 
@@ -288,10 +293,10 @@ def pdf(corpo, valori, titolo="Modulo"):
             if w["vuoto"]:
                 campo.fill_color, campo.border_width = COLORE_VUOTO, 0
             else:
-                # senza sfondo: il testo fisso accanto (virgole, spazi) resta visibile anche se il campo lo sfiora
+                # sfondo trasparente: il testo statico adiacente (virgole, spazi) resta visibile anche in caso di sovrapposizione
                 campo.border_style, campo.border_color, campo.border_width = "U", COLORE_RIGA, 0.5
-            # Story dà l'inizio del campo (compreso lo spazio che lo precede) ma non la larghezza:
-            # la si calcola con le misure del Times, lo stesso carattere del testo
+            # Story fornisce la posizione iniziale del campo (incluso lo spazio precedente) ma non la larghezza,
+            # che viene calcolata con le metriche del Times, lo stesso carattere del testo
             if w["multilinea"]:
                 campo.field_flags |= pymupdf.PDF_TX_FIELD_IS_MULTILINE
                 campo.rect = pymupdf.Rect(area.x0 + w["rientro"], rect.y0, area.x1, rect.y0 + w["righe"] * RIGA + 3)
@@ -299,21 +304,23 @@ def pdf(corpo, valori, titolo="Modulo"):
                 x0 = rect.x0 + (_larghezza(" ", w["grassetto"]) if w["dopo_spazio"] else 0)
                 campo.rect = pymupdf.Rect(x0, rect.y0 - 1, min(x0 + w["larghezza"], area.x1 + 4), rect.y0 + RIGA - 2)
             buffer[n].add_widget(campo)
-    buffer.set_metadata({"title": titolo, "creator": "Flawless Project", "producer": "Flawless Project (PyMuPDF)"})
+    buffer.set_metadata({"title": titolo, "creator": "Veritas AI", "producer": "Veritas AI (PyMuPDF)"})
     return buffer.tobytes(garbage=3, deflate=True)
 
 
-RIGA = 12 * 1.35   # altezza di una riga: corpo 12 e interlinea 1,35, come nel CSS
+RIGA = 12 * 1.35   # altezza di riga: corpo 12 e interlinea 1,35, allineata al CSS dell'anteprima
 
 
 def _larghezza(testo, grassetto=False):
-    """Larghezza in punti di un testo nel carattere Times da 12 usato nel PDF."""
+    """Calcola la larghezza in punti di un testo in Times corpo 12, il carattere usato nel PDF."""
     return pymupdf.get_text_length(testo.replace(NBSP, " "), fontname="tibo" if grassetto else "tiro", fontsize=12)
 
 
 def _a_capo(testo, larghezza, grassetto=False):
-    """Divide il testo in righe che stanno nella larghezza del riquadro: l'aspetto dei campi
-    generato da PyMuPDF non va a capo da solo."""
+    """Suddivide il testo in righe compatibili con la larghezza del riquadro.
+
+    Necessario perché l'aspetto dei campi generato da PyMuPDF non gestisce l'a capo automatico.
+    """
     righe, corrente = [], ""
     for parola in testo.split():
         prova = f"{corrente} {parola}".strip()
@@ -326,7 +333,7 @@ def _a_capo(testo, larghezza, grassetto=False):
 
 
 def _testo_con_blocchi(corpo, valori):
-    """Testo compilato con le stesse righe vuote del modello: la struttura (blocchi) resta quella dello studio."""
+    """Restituisce il testo compilato preservando le righe vuote del modello, così da mantenere la struttura a blocchi originale."""
     righe = []
     for riga in corpo.replace("\r", "").split("\n"):
         righe.append(compila_testo(riga.strip(), valori).replace("\n", " ") if riga.strip() else "")

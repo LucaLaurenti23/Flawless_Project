@@ -1,4 +1,4 @@
-"""Modelli dello studio ed esportazione in Word, HTML e PDF. Non serve il modello linguistico."""
+"""Test dei modelli dello studio e dell'esportazione in Word, HTML e PDF (non richiedono il modello linguistico)."""
 import unittest
 
 from backend import documents, export, modelli

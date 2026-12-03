@@ -1,4 +1,4 @@
-"""Controlli sul testo prodotto dal modello: cifre, articoli e nomi che non stanno nella fonte."""
+"""Test dei controlli deterministici sull'output: cifre, articoli e nomi non presenti nella fonte."""
 import unittest
 
 from backend import controlli

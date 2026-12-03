@@ -1,4 +1,4 @@
-"""Glossario: dai termini della domanda agli articoli da leggere per primi."""
+"""Test del glossario: corrispondenza tra i termini della domanda e gli articoli prioritari."""
 import unittest
 
 from backend import normativa_glossario as glossario

@@ -1,7 +1,7 @@
-/* Flawless Project - stile "fascicolo": carta, inchiostro, etichette dattiloscritte.
-   Nessuna risorsa esterna: solo font di sistema, tutto resta in locale.
+/* Veritas AI - foglio di stile "fascicolo": carta, inchiostro, etichette dattiloscritte.
+   Nessuna risorsa esterna: solo font di sistema, per un funzionamento interamente offline.
    Due temi: chiaro (carta e inchiostro, predefinito) e scuro (<html data-tema="scuro">: grigio scuro e bianco panna).
-   I colori stanno solo nelle variabili qui sotto: il resto del file non va toccato per cambiare tema. */
+   I colori sono definiti esclusivamente come custom property: il cambio di tema non richiede altre modifiche. */
 :root {
   --sfondo: #f3f0ea;          /* carta */
   --testata: #0e0e0e;         /* banda nera in alto */
@@ -18,7 +18,7 @@
   --testo: #161616;           /* inchiostro */
   --tenue: #4f4c47;
   --debole: #8a857c;
-  --bordeaux: #161616;        /* accento = inchiostro (i nomi restano per compatibilità con le pagine) */
+  --bordeaux: #161616;        /* accento = inchiostro (nome della variabile mantenuto per retrocompatibilità) */
   --bordeaux-2: #3a3936;
   --bordeaux-chiaro: #161616;
   --bordeaux-velo: rgba(22, 22, 22, .07);
@@ -131,7 +131,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .pannello { background: var(--pannello); border: 1px solid var(--bordo); border-radius: var(--raggio); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   box-shadow: 0 1px 0 rgba(0, 0, 0, .03), 0 8px 24px -18px var(--ombra); }
 .titolo-pannello { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 16px 20px 10px; flex-wrap: wrap; }
-.titolo-pannello .btn-piccolo { margin-left: auto; }   /* va a capo invece di uscire dal pannello */
+.titolo-pannello .btn-piccolo { margin-left: auto; }   /* evita l'overflow dal pannello */
 .titolo-pannello h2 { margin: 0; font: 900 17px/1.1 var(--titoli); text-transform: uppercase; letter-spacing: .2px; }
 .titolo-pannello .conta { color: var(--debole); font-size: 10.5px; text-transform: uppercase; letter-spacing: 1px; white-space: nowrap; }
 .lista { overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1; }
@@ -158,7 +158,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .etichetta { font-size: 10.5px; color: var(--tenue); background: transparent; border: 1px solid var(--bordo); border-radius: 2px; padding: 1px 6px; font-family: var(--mono); white-space: nowrap; letter-spacing: .3px; }
 .etichetta.bordeaux { background: var(--testo); border-color: var(--testo); color: var(--pannello); }
 .etichetta.errore { color: var(--errore); border-color: currentColor; }
-.etichetta.sospetto { color: var(--errore); border-color: currentColor; font-weight: 700; }   /* documento che dà ordini all'assistente */
+.etichetta.sospetto { color: var(--errore); border-color: currentColor; font-weight: 700; }   /* documento con possibile prompt injection */
 .chip.sospetto { color: var(--errore); border-color: var(--errore); }
 .voce.in-corso { opacity: .5; pointer-events: none; }   /* documento in rimozione */
 .etichetta.attenzione { color: var(--attenzione); border-color: currentColor; background: rgba(154, 106, 18, .06); }
@@ -283,7 +283,7 @@ details.dett-strumenti .passo { font-size: 11.5px; }
 textarea#domanda { flex: 1; resize: none; background: var(--sfondo); border: 1px solid var(--bordo); border-radius: 2px; padding: 10px 14px; outline: 0; max-height: 140px; min-height: 40px; line-height: 1.45; font-size: 12.5px; }
 textarea#domanda:focus { border-color: var(--testo); }
 textarea#domanda::placeholder, input::placeholder { color: var(--debole); }
-textarea#domanda::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* il monospazio è più largo: una riga sola */
+textarea#domanda::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* il carattere monospaziato è più largo: troncamento su una sola riga */
 .trascina { position: absolute; inset: 0; background: var(--velo); border: 2px dashed var(--testo); border-radius: var(--raggio);
   display: grid; place-items: center; font: 900 18px/1 var(--titoli); text-transform: uppercase; z-index: 5; pointer-events: none; }
 .centro { position: relative; }
@@ -293,7 +293,7 @@ textarea#domanda::placeholder { white-space: nowrap; overflow: hidden; text-over
 .persona-voce:hover { background: var(--scheda); }
 .iniziali { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font: 800 14px/1 var(--titoli); flex: none; color: var(--pannello); }
 .iniziali[style*="#"] { background: var(--testo) !important; }
-.iniziali.volto { background-color: #111; background-repeat: no-repeat; box-shadow: 0 0 0 1px var(--bordo); }   /* foto della persona (comune.js → voltoHtml) */   /* i colori bordeaux scelti da app.js diventano inchiostro */
+.iniziali.volto { background-color: #111; background-repeat: no-repeat; box-shadow: 0 0 0 1px var(--bordo); }   /* foto della persona (comune.js → voltoHtml); i colori assegnati da app.js sono ricondotti all'inchiostro */
 .persona-voce .info { flex: 1; min-width: 0; }
 .persona-voce .info b { display: block; font: 800 13.5px/1.3 var(--titoli); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .persona-voce .info span { font-size: 11.5px; color: var(--tenue); }
@@ -312,7 +312,7 @@ textarea#domanda::placeholder { white-space: nowrap; overflow: hidden; text-over
 .chip svg { width: 13px; height: 13px; }
 
 /* ------------------------------------- schede di dettaglio (persona.html): un fascicolo che si apre */
-body.scheda { background: var(--scrivania) var(--carta-grana); }
+body.scheda { background: var(--scrivania) var(--carta-grana); overflow-x: hidden; }   /* l'animazione in prospettiva del foglio non deve creare scorrimento laterale */
 /* il foglio, con la linguetta della cartellina e altri due fogli sotto */
 .scheda .pagina { position: relative; margin: 58px auto 70px; padding: 34px 40px 72px;
   background: var(--pannello) var(--carta-grana); border: 1px solid var(--bordo); border-radius: 0 3px 3px 3px;
@@ -324,6 +324,7 @@ body.scheda { background: var(--scrivania) var(--carta-grana); }
   font: 400 10.5px/31px var(--mono); letter-spacing: 1.4px; text-transform: uppercase; color: var(--debole); white-space: nowrap;
   clip-path: polygon(0 0, calc(100% - 28px) 0, 100% 100%, 0 100%); }
 @keyframes apri-fascicolo { from { opacity: 0; transform: perspective(1400px) rotateX(9deg) translateY(22px); } }
+@keyframes apri-fascicolo-piano { from { opacity: 0; transform: translateY(16px); } }
 @media (prefers-reduced-motion: reduce) { .scheda .pagina { animation: none; } }
 .scheda .intestazione { padding-bottom: 18px; border-bottom: 2px solid var(--testo); }
 .scheda .doc, .scheda .risposta { background: transparent; box-shadow: none; }
@@ -338,30 +339,13 @@ body.scheda { background: var(--scrivania) var(--carta-grana); }
   .scheda .pagina { margin: 50px 12px 50px; padding: 24px 18px 64px;
     box-shadow: 4px 4px 0 -1px var(--scheda), 4px 4px 0 0 var(--bordo), 0 24px 40px -28px var(--ombra); }
   .scheda .pagina::before { content: "Fascicolo"; }
+  .scheda .pagina { animation-name: apri-fascicolo-piano; }   /* su mobile la prospettiva causerebbe overflow orizzontale */
 }
 
-/* -------------------------------------------------------------- responsive */
-@media (max-width: 1250px) {
-  body.app { display: block; height: auto; overflow: visible; }   /* pannelli uno sotto l'altro: qui la pagina scorre */
-  .griglia { grid-template-columns: 300px minmax(0, 1fr); }
-  .griglia > .centro { height: 78vh; }
-  .griglia > .destra { grid-column: 1 / -1; max-height: 420px; }
-  .griglia > .sinistra { height: 78vh; }
-}
-@media (max-width: 760px) {
-  .testata { padding: 12px 16px 0; }
-  .riga-alta { flex-wrap: wrap; gap: 10px; }
-  .ricerca-alta { order: 3; width: 100%; }
-  .barra-stato { width: auto; clip-path: none; padding-right: 8px; }
-  .griglia { grid-template-columns: 1fr; padding: 16px; gap: 16px; }
-  .griglia > .centro { order: -1; height: 80vh; }
-  .griglia > .sinistra { height: 70vh; }
-  .msg { max-width: 95%; }
-}
 [hidden] { display: none !important; }
 
-/* =============================================================== Flawless Project
-   Aggiunte per lo studio legale: stesso linguaggio visivo, nuovi elementi. */
+/* =============================================================== Veritas AI
+   Componenti specifici dell'applicazione, coerenti con il linguaggio visivo di base. */
 
 /* testata: fascicolo e modello affiancati */
 .scelta-modello select.fascicolo { max-width: 260px; font-weight: 700; }
@@ -372,8 +356,8 @@ body.scheda { background: var(--scrivania) var(--carta-grana); }
 .modalita button { background: none; border: 0; padding: 5px 10px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .8px; color: var(--tenue); }
 .modalita button.attiva { background: var(--testo); color: var(--pannello); }
 .modalita button:disabled { cursor: default; }
-/* Comandi della chat a misura fissa: cambiando modalità nulla si sposta.
-   Ciò che non serve in una modalità diventa invisibile ma tiene il suo posto. */
+/* Comandi della chat a dimensione fissa, per un layout stabile al cambio di modalità.
+   Gli elementi non pertinenti sono nascosti con visibility, preservando lo spazio occupato. */
 .testa-chat { flex-wrap: wrap; gap: 10px 12px; }
 .testa-chat > div:nth-child(2) { min-width: 150px; flex: 1; }
 .testa-chat .sotto { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -385,7 +369,7 @@ body.scheda { background: var(--scrivania) var(--carta-grana); }
 
 /* cinque schede a sinistra: un po' meno spazio attorno alle icone */
 .icone-schede { padding: 14px 6px; }
-.icone-schede .icona-scheda { padding: 9px 7px; }
+.icone-schede .icona-scheda { padding: 9px 2px; }
 
 /* pannello sinistro: con tre pulsanti la riga va a capo invece di impilarli */
 .voce .piede { flex-wrap: wrap; }
@@ -483,3 +467,86 @@ mark.da-completare { background: #ffe14d; color: #161616; font-weight: 700; padd
 .pagina-doc .num-pagina { display: block; font-size: 10.5px; color: var(--debole); letter-spacing: 1px; text-transform: uppercase; margin-bottom: 6px; }
 .pagina-doc.evidenziata { background: var(--bordeaux-velo); }
 @media (max-width: 760px) { .riga-campi { grid-template-columns: 1fr; } .schede-strumenti { grid-template-columns: repeat(3, 1fr); } }
+
+/* -------------------------------------------------------------- responsive */
+/* testata: su una riga sola ricerca e fascicolo si restringono; sotto i 1180px si va a capo in punti fissi */
+.riga-alta { row-gap: 12px; }
+.ricerca-alta { flex: 0 1 320px; width: auto; min-width: 180px; }
+.scelta-modello { min-width: 0; }
+.scelta-modello select.fascicolo { flex: 1 1 auto; width: 260px; min-width: 120px; }
+/* schede del pannello sinistro: cinque colonne uguali, mai tagliate */
+.icone-schede { gap: 2px; }
+.icone-schede .icona-scheda { flex: 1 1 0; min-width: 0; padding: 9px 2px; letter-spacing: .4px; }
+/* comandi della chat: vanno a capo dentro il pannello invece di uscirne */
+.comandi-chat { flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
+/* tabelle nelle risposte: scorrono di lato invece di allargare il messaggio */
+.md-tab { display: block; max-width: 100%; overflow-x: auto; }
+/* nomi di file lunghi (senza spazi) vanno a capo invece di allargare la pagina */
+.scadenza .cosa, .persona-voce .info span, .file-chip { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 1250px) {
+  body.app { display: block; height: auto; overflow: visible; }   /* pannelli uno sotto l'altro: qui la pagina scorre */
+  .griglia { grid-template-columns: 330px minmax(0, 1fr); }
+  .griglia > .centro { height: 78vh; }
+  .griglia > .destra { grid-column: 1 / -1; max-height: 420px; }
+  .griglia > .sinistra { height: 78vh; }
+}
+@media (max-width: 1180px) {
+  /* riga 1: marchio, fascicolo, tema · riga 2: ricerca e i tre accessi affiancati */
+  .riga-alta { flex-wrap: wrap; }
+  .riga-alta:has(.ricerca-alta)::after { content: ""; order: 9; flex-basis: 100%; height: 0; }
+  .scelta-modello select.fascicolo { width: 200px; }
+  .ricerca-alta { order: 10; flex: 1 1 200px; }
+  .accessi { order: 11; flex-direction: row; }
+}
+@media (max-width: 900px) {
+  .marchio small { display: none; }
+  .testata { padding: 12px 16px 0; }
+  .riga-alta { flex-wrap: wrap; gap: 10px; }
+  /* riga 1: frecce, marchio, tema · riga 2: fascicolo · riga 3: scadenze, strumenti, modelli · riga 4: ricerca */
+  .riga-alta .tema-btn#tema { order: 1; }
+  .riga-alta:has(.scelta-modello)::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
+  .scelta-modello { order: 3; flex: 1 1 0; }
+  .scelta-modello select.fascicolo { width: auto; max-width: none; }
+  .nuovo-fascicolo { order: 4; }
+  .accessi { order: 5; flex: 1 1 100%; flex-direction: row; }
+  .accessi > a { flex: 1 1 0; min-width: 0; padding-top: 8px; padding-bottom: 8px; }
+  .ricerca-alta { order: 6; flex: 1 1 100%; }
+  .griglia { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 16px; }
+  .griglia > .centro { order: -1; height: 80vh; }
+  .griglia > .sinistra { height: 70vh; }
+}
+@media (max-width: 760px) {
+  .barra-stato { width: auto; clip-path: none; padding-right: 8px; }
+  .griglia { padding: 12px; gap: 12px; }
+  .testa-chat { padding: 12px 14px; }
+  .testa-chat .sotto { white-space: normal; }
+  .comandi-chat { margin-left: 0; width: 100%; justify-content: flex-start; }
+  .ambito { flex: 1 1 100px; width: auto; min-width: 0; }
+  .messaggi { padding: 14px; }
+  .input-chat { padding: 10px 12px 12px; }
+  .riga-input { gap: 6px; }
+  .msg { max-width: 95%; }
+  .avviso-libera { margin: 0 14px; }
+  /* pagine figlie */
+  .scheda .intestazione { flex-wrap: wrap; }
+  .scheda .intestazione h1 { overflow-wrap: anywhere; }
+  .scheda .azioni { margin-left: 0; flex-wrap: wrap; }
+  .doc header { flex-wrap: wrap; }
+  .scadenza { grid-template-columns: 88px minmax(0, 1fr); gap: 6px 12px; }
+  .scadenza > :last-child { grid-column: 2; }
+  .scadenza > :last-child:empty { display: none; }
+}
+@media (max-width: 420px) {
+  .tema-btn { font-size: 0; gap: 0; }              /* solo l'icona del tema */
+  .tema-btn span { gap: 0; }
+  .accessi > a { font-size: 10px; letter-spacing: .8px; gap: 5px; padding-left: 6px; padding-right: 6px; }
+  .accessi > a svg { display: none; }
+  .marchio { font-size: 19px; }
+}
+@media (max-width: 360px) {
+  .riga-alta { gap: 8px; }
+  .marchio { font-size: 17px; gap: 8px; }
+  .marchio .logo { width: 30px; height: 30px; }
+  .frecce .tema-btn, .tema-btn { padding: 6px; }
+}

@@ -1,0 +1,33 @@
+FASCICOLO DI PROVA - Falegnameria Rossi c. Ristorante Il Glicine (tutto inventato)
+
+La storia in breve
+- 1 luglio 2026: contratto di fornitura di 10 tavoli e 40 sedie per 8.000 euro IVA inclusa, da pagare entro 30 giorni dalla consegna. Foro di Bologna.
+- 14 settembre 2026: consegna. Il 18 settembre il ristorante segnala per e-mail 6 sedie difettose.
+- 20 novembre 2026: l'Avv. Laura Conti diffida il ristorante a pagare 8.000 euro entro il 10 dicembre 2026, altrimenti decreto ingiuntivo.
+- 27 novembre 2026: il ristorante propone 7.100 euro in due rate e il resto dopo la sostituzione delle sedie.
+
+Scadenze in arrivo (pagina Scadenze)
+- 4 dicembre 2026, ore 11: incontro nello studio dell'Avv. Conti
+- 10 dicembre 2026: termine della diffida per pagare 8.000 euro
+- 18 dicembre 2026: prima rata proposta (3.500 euro)
+- 15 gennaio 2027: sostituzione delle 6 sedie richiesta dal ristorante
+- 29 gennaio 2027: seconda rata proposta (3.600 euro)
+
+Domande provate, con risposta corretta (scheda Documenti)
+1. Qual è il prezzo della fornitura e cosa comprende?
+2. Perché il ristorante non ha pagato e cosa propone?
+3. Entro quando deve pagare secondo la diffida e cosa succede se non paga?
+4. I vizi delle sedie sono stati denunciati in tempo?
+5. Cosa prevede il contratto sul pagamento del prezzo?
+6. Qual è il foro competente?
+
+Domande provate, con risposta corretta (scheda Leggi)
+7. Entro quanto tempo il compratore deve denunciare i vizi della cosa venduta?   (art. 1495 c.c.)
+8. Entro quanti giorni si può fare opposizione a un decreto ingiuntivo?   (art. 641 c.p.c.: 40 giorni)
+9. Cosa prevede l'art. 1454 c.c. e quando si applica la clausola risolutiva espressa?   (artt. 1454 e 1456 c.c.)
+
+Da evitare nella demo (scheda Leggi): il modello trova gli articoli giusti ma li riassume male.
+- "Entro quanti giorni si può fare opposizione a un decreto ingiuntivo e cosa succede se non la si propone?"
+  (fatta così, in un'unica domanda, legge male il termine dell'art. 641; la domanda 8 da sola è corretta)
+- "Quali sono le condizioni per ottenere un decreto ingiuntivo?"
+  (elenca i tre casi dell'art. 633 senza dire che sono alternativi)

@@ -1,4 +1,4 @@
-"""Filtro contro la prompt injection: ferma gli attacchi senza bloccare il linguaggio legale."""
+"""Test del filtro anti prompt injection: blocca gli attacchi senza generare falsi positivi sul linguaggio giuridico."""
 import unittest
 
 from backend import sicurezza

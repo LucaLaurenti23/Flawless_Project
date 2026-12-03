@@ -1,4 +1,7 @@
-"""Chat libera: usa le leggi in archivio, non i documenti, e segnala ciò che i testi non contengono. Il modello è simulato."""
+"""Test della modalità Libera: uso dell'archivio normativo (non dei documenti) e avvisi sui contenuti non riscontrati.
+
+Il modello linguistico è sostituito da un mock.
+"""
 import unittest
 from unittest import mock
 

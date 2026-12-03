@@ -1,6 +1,6 @@
-// Tema chiaro (carta) / scuro (grigio scuro e bianco panna). Si carica in <head>, prima del CSS visibile:
-// così la pagina compare subito con il tema scelto. La scelta resta salvata nel browser e vale anche per
-// le pagine che si aprono (scheda, strumenti, scadenze), che stanno sullo stesso indirizzo.
+// Gestione del tema chiaro (carta) / scuro (grigio scuro e bianco panna).
+// Caricato in <head>, prima del rendering, per evitare il flash del tema errato. La preferenza è persistita in
+// localStorage e condivisa da tutte le pagine della stessa origine (scheda, strumenti, scadenze).
 (function () {
   const CHIAVE = 'law-tema';
   const radice = document.documentElement;
@@ -8,7 +8,7 @@
   try {
     const salvato = localStorage.getItem(CHIAVE);
     if (salvato) imposta(salvato);
-  } catch (e) { /* memoria del browser non disponibile: resta il tema chiaro */ }
+  } catch (e) { /* storage non disponibile: si applica il tema chiaro predefinito */ }
 
   document.addEventListener('DOMContentLoaded', () => {
     const pulsante = document.getElementById('tema');
@@ -16,9 +16,9 @@
     pulsante.addEventListener('click', () => {
       const nuovo = radice.dataset.tema === 'scuro' ? 'chiaro' : 'scuro';
       imposta(nuovo);
-      try { localStorage.setItem(CHIAVE, nuovo); } catch (e) { /* resta solo per questa pagina */ }
+      try { localStorage.setItem(CHIAVE, nuovo); } catch (e) { /* storage non disponibile: preferenza limitata alla pagina corrente */ }
     });
   });
-  // un'altra scheda ha cambiato tema: ci adeguiamo
+  // sincronizzazione con le modifiche al tema effettuate in altre schede
   window.addEventListener('storage', (e) => { if (e.key === CHIAVE) imposta(e.newValue); });
 })();

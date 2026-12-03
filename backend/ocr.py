@@ -1,7 +1,9 @@
 """Riconoscimento del testo (OCR) nelle pagine scansionate dei PDF.
 
-Il file caricato non viene modificato: il testo riconosciuto si salva accanto, in <file>.ocr.json, così l'OCR si fa una
-volta sola e chi legge il documento lo ritrova senza rifarlo. I PDF con testo vero non passano da qui."""
+Il file originale non viene mai modificato: il testo riconosciuto è salvato in un file adiacente
+(``<file>.ocr.json``), così l'OCR viene eseguito una sola volta e il risultato è riutilizzato nelle letture
+successive. I PDF che contengono già un livello di testo non vengono elaborati.
+"""
 import json
 import logging
 from pathlib import Path
@@ -14,37 +16,40 @@ log = logging.getLogger("law_prog")
 
 CARTELLA_LINGUE = config.ROOT / "tessdata"
 LINGUA = "ita"
-MIN_CARATTERI = 50   # sotto questa soglia una pagina con un'immagine si considera scansionata
-RESA_DPI = 300       # risoluzione consigliata per Tesseract: le scansioni più povere vengono ingrandite
-MARCATORE = "riconosciuto con OCR"   # compare nell'avviso del documento e serve a riconoscerlo in seguito
+MIN_CARATTERI = 50   # pagina con immagine e meno caratteri di questa soglia: trattata come scansione
+RESA_DPI = 300       # risoluzione raccomandata per Tesseract; le scansioni a bassa risoluzione vengono ricampionate
+MARCATORE = "riconosciuto con OCR"   # inserito nell'avviso del documento, consente di identificarlo in seguito
 
 
 def disponibile():
-    """Il file della lingua italiana è presente?"""
+    """Verifica la presenza del modello linguistico italiano di Tesseract."""
     return (CARTELLA_LINGUE / f"{LINGUA}.traineddata").exists()
 
 
 def _file_testi(path):
-    """Dove si salva il testo riconosciuto di un documento."""
+    """Restituisce il percorso del file che contiene il testo riconosciuto di un documento."""
     return Path(f"{path}.ocr.json")
 
 
 def _da_riconoscere(pdf):
-    """Gli indici delle pagine che hanno un'immagine e quasi nessun testo."""
+    """Restituisce gli indici delle pagine che contengono immagini ma un testo inferiore a ``MIN_CARATTERI``."""
     return [i for i, pagina in enumerate(pdf) if len(pagina.get_text().strip()) < MIN_CARATTERI and pagina.get_images()]
 
 
 def _riconosci_pagina(pagina):
-    """I blocchi di testo riconosciuti in una pagina."""
-    # L'immagine deve essere a colori: in scala di grigi la libreria restituisce una pagina vuota, senza dare errore.
+    """Esegue l'OCR su una pagina e ne restituisce i blocchi di testo, in ordine di lettura."""
+    # Rendering obbligatoriamente in RGB: in scala di grigi la libreria restituisce una pagina vuota senza segnalare errori.
     immagine = pagina.get_pixmap(dpi=RESA_DPI, colorspace=pymupdf.csRGB, alpha=False)
     with pymupdf.open("pdf", immagine.pdfocr_tobytes(language=LINGUA, tessdata=str(CARTELLA_LINGUE))) as risultato:
         return [b[4] for b in risultato[0].get_text("blocks", sort=True) if b[6] == 0 and b[4].strip()]
 
 
 def riconosci(path):
-    """Esegue l'OCR sulle pagine scansionate, trasmettendo l'avanzamento. Restituisce quante pagine ha letto.
-    Una pagina che non si riesce a leggere non blocca il caricamento: resta senza testo."""
+    """Esegue l'OCR sulle pagine scansionate, emettendo eventi di avanzamento.
+
+    Generatore: il valore di ritorno è il numero di pagine riconosciute. Un errore su una singola pagina non
+    interrompe il caricamento; la pagina resta semplicemente priva di testo.
+    """
     if not disponibile():
         log.warning("OCR non disponibile: manca %s.traineddata in %s", LINGUA, CARTELLA_LINGUE)
         return 0
@@ -66,7 +71,7 @@ def riconosci(path):
 
 
 def testi(path):
-    """Il testo riconosciuto di un documento: {numero di pagina: [blocchi]}. Vuoto se l'OCR non è servito."""
+    """Restituisce il testo riconosciuto come ``{numero di pagina: [blocchi]}``; dizionario vuoto se l'OCR non è stato eseguito."""
     file = _file_testi(path)
     if not file.exists():
         return {}
@@ -74,11 +79,11 @@ def testi(path):
 
 
 def elimina(path):
-    """Cancella il testo riconosciuto di un documento, se esiste."""
+    """Elimina il file con il testo riconosciuto, se presente."""
     _file_testi(path).unlink(missing_ok=True)
 
 
 def avviso(pagine):
-    """L'avviso da mostrare per un documento letto in parte con l'OCR."""
+    """Compone l'avviso da mostrare per un documento il cui testo è stato ottenuto, in parte, tramite OCR."""
     return (f"Testo {MARCATORE} ({pagine} pagine scansionate): cifre, date e nomi possono contenere errori di lettura. "
             "Controllali sull'atto.")

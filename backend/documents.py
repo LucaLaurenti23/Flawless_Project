@@ -1,4 +1,8 @@
-"""Lettura dei documenti (PDF con PyMuPDF, Word, testo), suddivisione in frammenti e indicizzazione."""
+"""Acquisizione dei documenti del fascicolo.
+
+Gestisce la lettura dei formati supportati (PDF tramite PyMuPDF, Word, testo semplice), l'eventuale OCR delle
+pagine scansionate, la suddivisione in frammenti e il calcolo degli embedding per la ricerca semantica.
+"""
 import re
 import shutil
 import uuid
@@ -17,14 +21,14 @@ class DocumentError(Exception):
 
 
 def _clean(text):
-    """Ricompone il testo di un PDF: unisce le parole spezzate a fine riga e toglie gli spazi superflui."""
-    text = re.sub(r"-\n(\w)", r"\1", text)  # parole spezzate a fine riga
+    """Normalizza il testo estratto da un PDF: ricompone le sillabazioni a fine riga e rimuove gli spazi superflui."""
+    text = re.sub(r"-\n(\w)", r"\1", text)  # ricomposizione delle parole sillabate
     text = re.sub(r"\s*\n\s*", " ", text)
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
 def extract_pages(path):
-    """Restituisce [(numero_pagina | None, [paragrafi])]. I file Word non hanno pagine: numero None."""
+    """Restituisce ``[(numero_pagina | None, [paragrafi])]``; per i formati non paginati (Word, testo) il numero è ``None``."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".pdf":
@@ -32,10 +36,10 @@ def extract_pages(path):
         riconosciute = ocr.testi(path)
         with pymupdf.open(path) as pdf:
             for number, page in enumerate(pdf, start=1):
-                # I blocchi di testo di PyMuPDF corrispondono, in pratica, ai paragrafi.
+                # I blocchi di testo restituiti da PyMuPDF approssimano in modo affidabile i paragrafi.
                 blocks = page.get_text("blocks", sort=True)
                 paragraphs = [_clean(b[4]) for b in blocks if b[6] == 0]
-                if number in riconosciute:   # pagina scansionata: vale il testo letto con l'OCR
+                if number in riconosciute:   # pagina scansionata: si usa il testo ottenuto con l'OCR
                     paragraphs = [_clean(b) for b in riconosciute[number]]
                 pages.append((number, [p for p in paragraphs if p]))
         return pages
@@ -58,17 +62,17 @@ def extract_pages(path):
 
 
 def page_label(page):
-    """Etichetta per le citazioni: "p. 3", oppure "testo" per i file senza pagine."""
+    """Restituisce l'etichetta di citazione: "p. 3", oppure "testo" per i formati non paginati."""
     return f"p. {page}" if page else "testo"
 
 
 def pages_text(path):
-    """Testo pagina per pagina, per mostrare il documento nell'interfaccia."""
+    """Restituisce il testo suddiviso per pagina, per la visualizzazione nell'interfaccia."""
     return [{"page": page, "text": "\n\n".join(paragraphs)} for page, paragraphs in extract_pages(path)]
 
 
 def full_text(path):
-    """Testo completo con i marcatori di pagina, così il modello può indicare dove ha trovato un dato."""
+    """Restituisce il testo completo con marcatori di pagina, così che il modello possa indicare la provenienza dei dati."""
     out = []
     for page, paragraphs in extract_pages(path):
         if page:
@@ -78,7 +82,7 @@ def full_text(path):
 
 
 def split_sections(text, size=None):
-    """Divide un testo lungo in sezioni di circa `size` caratteri, spezzando solo tra una riga e l'altra."""
+    """Suddivide un testo lungo in sezioni di circa ``size`` caratteri, tagliando esclusivamente a fine riga."""
     size = size or config.SECTION_CHARS
     sections, current, length = [], [], 0
     for line in text.split("\n"):
@@ -93,13 +97,16 @@ def split_sections(text, size=None):
 
 
 def chunk_pages(pages):
-    """Frammenti per la ricerca. Un frammento non supera mai il confine di pagina, così la citazione è esatta."""
+    """Genera i frammenti per la ricerca semantica.
+
+    Un frammento non oltrepassa mai il confine di pagina, garantendo citazioni precise.
+    """
     size, overlap = config.CHUNK_CHARS, config.CHUNK_OVERLAP
     chunks = []
     for page, paragraphs in pages:
         current = ""
         for paragraph in paragraphs:
-            while len(paragraph) > size:  # paragrafo troppo lungo: lo si taglia a pezzi sovrapposti
+            while len(paragraph) > size:  # paragrafo eccedente: suddiviso in porzioni parzialmente sovrapposte
                 if current:
                     chunks.append((page, current))
                     current = ""
@@ -116,7 +123,10 @@ def chunk_pages(pages):
 
 
 def ingest(case_id, filename, source_path):
-    """Archivia e indicizza un documento. È un generatore di eventi di avanzamento per l'interfaccia."""
+    """Archivia e indicizza un documento.
+
+    Generatore: emette eventi di avanzamento destinati all'interfaccia durante le varie fasi dell'elaborazione.
+    """
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED:
         raise DocumentError(f"Formato non supportato: {suffix}. Formati ammessi: {', '.join(sorted(SUPPORTED))}")
@@ -133,7 +143,7 @@ def ingest(case_id, filename, source_path):
         chars = sum(len(p) for _, paragraphs in pages for p in paragraphs)
         numbered = [p for p, _ in pages if p]
         page_count = len(numbered) or None
-        if not chars and suffix != ".pdf":   # un PDF senza testo è una scansione: resta, con l'avviso qui sotto
+        if not chars and suffix != ".pdf":   # un PDF privo di testo è una scansione: viene conservato con un avviso
             raise DocumentError(f"Il file {Path(filename).name} è vuoto: non c'è niente da leggere.")
 
         warning = ""
@@ -142,7 +152,7 @@ def ingest(case_id, filename, source_path):
                        "Senza testo riconoscibile il contenuto non può essere cercato né riassunto.")
         if pagine_ocr:
             warning = f"{warning} {ocr.avviso(pagine_ocr)}".strip()
-        # possibile prompt injection indiretta: il documento dà ordini all'assistente
+        # possibile prompt injection indiretta: il documento contiene istruzioni rivolte all'assistente
         if any(sicurezza.rileva(p) for _, paragraphs in pages for p in paragraphs):
             warning = f"{warning} {sicurezza.AVVISO_DOCUMENTO}".strip()
 
@@ -169,7 +179,7 @@ def ingest(case_id, filename, source_path):
 
 
 def get_document(conn, document_id):
-    """La riga del documento; se non esiste solleva DocumentError."""
+    """Restituisce il record del documento; solleva ``DocumentError`` se non esiste."""
     document = db.one(conn.execute("SELECT * FROM documents WHERE id = ?", (document_id,)))
     if not document:
         raise DocumentError(f"Documento {document_id} non trovato")
@@ -177,13 +187,13 @@ def get_document(conn, document_id):
 
 
 def delete_document(conn, document_id):
-    """Cancella il documento dall'archivio e il suo file dal disco."""
+    """Elimina il documento dall'archivio e il relativo file dal disco."""
     document = get_document(conn, document_id)
     conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
     remove_file(document["path"])
 
 
 def remove_file(path):
-    """Cancella dal disco un documento e il testo riconosciuto con l'OCR."""
+    """Rimuove dal disco il file del documento e l'eventuale testo ottenuto con l'OCR."""
     Path(path).unlink(missing_ok=True)
     ocr.elimina(path)

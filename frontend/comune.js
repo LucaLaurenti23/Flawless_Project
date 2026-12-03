@@ -1,12 +1,12 @@
-// Flawless Project - funzioni condivise da tutte le pagine (chat, scheda, strumenti, scadenze).
-// Nessuna libreria esterna. Va caricato prima degli script delle pagine.
+// Veritas AI - utility condivise da tutte le pagine (chat, scheda, strumenti, scadenze).
+// Nessuna dipendenza esterna. Deve essere caricato prima degli script specifici di pagina.
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ------------------------------------------------------------- navigazione
-// Le schede si aprono nella stessa finestra; le frecce in alto a sinistra tornano indietro o vanno avanti
-// tra le pagine viste (come quelle del browser, utili quando l'app è aperta senza la barra del browser).
+// Le pagine si aprono nella stessa finestra; le frecce in alto a sinistra replicano la navigazione del browser,
+// necessaria quando l'app è in modalità a schermo intero, senza barra degli strumenti.
 const vaiA = (url) => { location.href = url; };
 
 function frecceNavigazione() {
@@ -18,7 +18,7 @@ function frecceNavigazione() {
   const [indietro, avanti] = riga.querySelectorAll('.frecce button');
   indietro.addEventListener('click', () => history.back());
   avanti.addEventListener('click', () => history.forward());
-  const aggiorna = () => {   // la Navigation API dice se c'è una pagina prima/dopo; senza, si lasciano attive
+  const aggiorna = () => {   // la Navigation API indica la cronologia disponibile; se non supportata, i pulsanti restano attivi
     const nav = window.navigation;
     indietro.disabled = nav ? !nav.canGoBack : history.length < 2;
     avanti.disabled = nav ? !nav.canGoForward : false;
@@ -39,7 +39,7 @@ async function api(percorso, opzioni) {
 const postJson = (percorso, corpo, metodo = 'POST') => api(percorso, {
   method: metodo, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
 
-// Legge una risposta in streaming del server: un evento JSON per riga.
+// Consuma una risposta in streaming NDJSON del server (un evento JSON per riga).
 async function flusso(percorso, corpo, suEvento, opzioni = {}) {
   const r = await fetch('/api' + percorso, opzioni.body ? { method: 'POST', body: opzioni.body } : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
@@ -63,16 +63,16 @@ async function flusso(percorso, corpo, suEvento, opzioni = {}) {
   if (errore) throw new Error(errore);
 }
 
-// Il fascicolo aperto vale per tutte le pagine: si ricorda nel browser.
+// Il fascicolo attivo è condiviso tra le pagine e persistito in localStorage.
 const CHIAVE_FASCICOLO = 'law-fascicolo';
 const fascicoloSalvato = () => { try { return Number(localStorage.getItem(CHIAVE_FASCICOLO)) || null; } catch { return null; } };
-const salvaFascicolo = (id) => { try { localStorage.setItem(CHIAVE_FASCICOLO, String(id)); } catch { /* resta solo per questa pagina */ } };
+const salvaFascicolo = (id) => { try { localStorage.setItem(CHIAVE_FASCICOLO, String(id)); } catch { /* storage non disponibile: valore limitato alla pagina corrente */ } };
 
 const pagina = (p) => (p ? `p. ${p}` : 'testo');
 const sec = (ms) => (ms == null ? '—' : (ms / 1000).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' s');
 const dataIt = (iso) => (iso ? new Date(iso + 'T00:00:00').toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 
-// Scarica come .docx un testo del modello (riassunto, bozza, analisi).
+// Esporta in .docx un testo generato dal modello (riassunto, bozza, analisi).
 async function scaricaDocx(titolo, testo) {
   const r = await fetch('/api/export/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title: titolo, text: testo }) });
@@ -98,7 +98,7 @@ const ICONE = {
   copia: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V4H4v12h4"/></svg>',
 };
 
-// Selettore del fascicolo nelle pagine figlie: cambia il fascicolo per tutta l'app.
+// Selettore del fascicolo nelle pagine secondarie: la scelta si propaga all'intera applicazione.
 async function preparaFascicolo(selettore, alCambio) {
   const fascicoli = await api('/cases');
   let id = fascicoloSalvato();
@@ -110,7 +110,7 @@ async function preparaFascicolo(selettore, alCambio) {
 }
 
 // ------------------------------------------------------------------ Markdown
-// Markdown (già con i caratteri speciali neutralizzati da esc): i simboli non restano visibili, diventano formattazione.
+// Parser Markdown minimale; l'input è già sottoposto a escape tramite esc, quindi l'output è sicuro.
 // Supporta titoli, elenchi, citazioni, tabelle, grassetto, corsivo, ==evidenziato==, barrato e `codice`.
 const mdInline = (s) => s
   .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -128,7 +128,7 @@ function markdown(testo) {
     const r = righe[i];
     let m;
     if (!r.trim()) { i++; continue; }
-    if (/^\s*```/.test(r)) {                       // blocco di codice (es. la query SQL), mostrato così com'è
+    if (/^\s*```/.test(r)) {                       // blocco di codice (es. query SQL), reso senza ulteriori trasformazioni
       const codice = [];
       i++;
       while (i < righe.length && !/^\s*```/.test(righe[i])) { codice.push(righe[i]); i++; }
@@ -169,12 +169,12 @@ function markdown(testo) {
   return h;
 }
 
-// testo senza simboli markdown, per le anteprime di una riga
+// rimozione dei simboli Markdown, per le anteprime su una riga
 const senzaMarkdown = (t) => String(t ?? '').replace(/^\s*#{1,6}\s+/gm, '').replace(/^\s*[-*•+]\s+/gm, '• ')
   .replace(/\*\*(.+?)\*\*|__(.+?)__/g, '$1$2').replace(/(^|[^*\w])\*(?![\s*])([^*]+?)\*(?![*\w])/g, '$1$2')
   .replace(/==(.+?)==|~~(.+?)~~|`([^`]+)`/g, '$1$2$3').replace(/^\s*\|?[\s:|-]{3,}\|?\s*$/gm, '').replace(/\|/g, ' ');
 
-// evidenzia i termini nel testo semplice (prima escape, poi <mark>)
+// evidenziazione dei termini nel testo semplice (escape preventivo, poi <mark>)
 function evidenzia(testo, termini = []) {
   const h = esc(testo);
   const validi = termini.filter(Boolean).sort((a, b) => b.length - a.length);
